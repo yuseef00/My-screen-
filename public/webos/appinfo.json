@@ -1,0 +1,20 @@
+{
+  "id": "com.shashty.tv",
+  "version": "1.0.0",
+  "vendor": "شاشتي",
+  "type": "web",
+  "main": "index.html",
+  "title": "شاشتي",
+  "appDescription": "تطبيق شاشتي العربي للبث المباشر والأفلام والمسلسلات على شاشات LG webOS.",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#090d11",
+  "splashBackground": "../pwa-512x512.png",
+  "bgColor": "#090d11",
+  "resolution": "1920x1080",
+  "handlesRelaunch": true,
+  "disableBackHistoryAPI": true,
+  "supportTouchMode": "full",
+  "allowVideoCapture": false,
+  "requiredACG": []
+}

@@ -1,0 +1,203 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and persisted appearance/parental settings in Shashty.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown in the top bar and account view."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified account email address."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["night", "day"],
+          "description": "Selected visual theme mode (Night or Day)."
+        },
+        "fontFamily": {
+          "type": "string",
+          "enum": ["cairo", "tajawal"],
+          "description": "Selected Arabic typography family."
+        },
+        "parentalControl": {
+          "type": "boolean",
+          "description": "Whether family parental control is active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "themeMode",
+        "fontFamily",
+        "parentalControl",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteItem": {
+      "title": "FavoriteItem",
+      "description": "User-favorited series or movie with latest seen episode tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "itemId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Catalog media item identifier."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Media title in Arabic."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["series", "movie", "live", "sports"],
+          "description": "Catalog item category."
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Optional poster artwork URL."
+        },
+        "lastSeenEpisode": {
+          "type": "integer",
+          "description": "Highest episode number the user has seen for notification tracking."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "itemId",
+        "title",
+        "category",
+        "lastSeenEpisode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchProgressRecord": {
+      "title": "WatchProgressRecord",
+      "description": "Persisted playback position for resuming movies or series episodes across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "itemId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Catalog media item identifier."
+        },
+        "seasonNumber": {
+          "type": "integer",
+          "description": "Season number."
+        },
+        "episodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Active episode identifier."
+        },
+        "episodeNumber": {
+          "type": "integer",
+          "description": "Episode number."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Media title."
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Optional poster thumbnail URL."
+        },
+        "currentTimeSec": {
+          "type": "number",
+          "description": "Current playback position in seconds."
+        },
+        "durationSec": {
+          "type": "number",
+          "description": "Total media duration in seconds."
+        },
+        "progressPercent": {
+          "type": "integer",
+          "description": "Rounded completion percentage (0-100)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "itemId",
+        "seasonNumber",
+        "episodeId",
+        "episodeNumber",
+        "title",
+        "currentTimeSec",
+        "durationSec",
+        "progressPercent",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and appearance preferences."
+    },
+    "/users/{userId}/favorites/{itemId}": {
+      "schema": { "$ref": "#/entities/FavoriteItem" },
+      "description": "User favorite series/movies and seen-episode snapshots."
+    },
+    "/users/{userId}/watchProgress/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchProgressRecord" },
+      "description": "User resume-playback history per series/movie."
+    }
+  }
+}
