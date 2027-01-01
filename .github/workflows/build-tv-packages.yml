@@ -44,6 +44,13 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Initialize & configure Android TV project
+        run: |
+          rm -rf android
+          ./node_modules/.bin/cap add android
+          ./node_modules/.bin/cap sync android
+          node scripts/prepare-android-tv.mjs
+
       - name: Build & Sign Release Android APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
