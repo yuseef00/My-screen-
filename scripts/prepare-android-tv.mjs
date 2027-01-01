@@ -116,3 +116,30 @@ if (mainActivityPath) {
 }
 
 console.log('Prepared Android & Android TV project successfully (Manifest + Universal ABI + TV Banner + D-Pad).');
+
+const buildGradlePath = path.join('android', 'app', 'build.gradle');
+if (fs.existsSync(buildGradlePath)) {
+  let bg = fs.readFileSync(buildGradlePath, 'utf8');
+  if (!bg.includes('signingConfigs')) {
+    bg = bg.replace(
+      'buildTypes {',
+      `signingConfigs {
+        release {
+            storeFile file('release.keystore')
+            storePassword 'Shashty2027'
+            keyAlias 'shashty'
+            keyPassword 'Shashty2027'
+            v1SigningEnabled true
+            v2SigningEnabled true
+        }
+    }
+    buildTypes {`
+    );
+    bg = bg.replace(
+      'minifyEnabled false',
+      'signingConfig signingConfigs.release
+            minifyEnabled false'
+    );
+    fs.writeFileSync(buildGradlePath, bg);
+  }
+}
