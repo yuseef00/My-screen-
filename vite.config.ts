@@ -1,4 +1,3 @@
-import legacy from '@vitejs/plugin-legacy';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import * as esbuild from 'esbuild';
@@ -32,7 +31,6 @@ export default defineConfig(() => {
         }
       : {}),
     plugins: [
-      legacy({ targets: ['chrome >= 64', 'android >= 7'], renderLegacyChunks: true, modernPolyfills: true }),
       react(),
       tailwindcss(),
       ...(isPackagedTarget
