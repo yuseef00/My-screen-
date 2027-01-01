@@ -466,14 +466,34 @@ async function extractNativeStreams(
   return valid;
 }
 
+function getRequestOrigin(req: IncomingMessage): string {
+  const protoHeader = req.headers['x-forwarded-proto'];
+  const protoRaw = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
+  const explicitProto = protoRaw?.split(',')[0]?.trim().toLowerCase();
+  const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+  const hostRaw = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const host = hostRaw?.split(',')[0]?.trim() || '';
+  if (!host || !/^[a-zA-Z0-9.\-:[\]]+$/.test(host)) return '';
+  const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+  const proto =
+    explicitProto === 'http' || explicitProto === 'https'
+      ? explicitProto
+      : isLocalHost
+        ? 'http'
+        : 'https';
+  return `${proto}://${host}`;
+}
+
 function rewriteHlsPlaylist(
   body: string,
   basePlaylistUrl: string,
   referer: string,
-  userAgent?: string
+  userAgent?: string,
+  proxyOrigin = ''
 ): string {
   const lines = body.split(/\r?\n/);
   const rewritten: string[] = [];
+  const proxyPrefix = proxyOrigin ? `${proxyOrigin}/api/hls-proxy?t=` : '/api/hls-proxy?t=';
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -488,7 +508,7 @@ function rewriteHlsPlaylist(
           const abs = new URL(rawUri, basePlaylistUrl);
           if (!isPublicHttpUrl(abs.toString())) return _m;
           const tok = issueStreamToken(abs.toString(), referer, userAgent);
-          return `URI="/api/hls-proxy?t=${encodeURIComponent(tok)}"`;
+          return `URI="${proxyPrefix}${encodeURIComponent(tok)}"`;
         } catch {
           return _m;
         }
@@ -504,7 +524,7 @@ function rewriteHlsPlaylist(
         continue;
       }
       const tok = issueStreamToken(abs.toString(), referer, userAgent);
-      rewritten.push(`/api/hls-proxy?t=${encodeURIComponent(tok)}`);
+      rewritten.push(`${proxyPrefix}${encodeURIComponent(tok)}`);
     } catch {
       rewritten.push(line);
     }
@@ -930,7 +950,7 @@ export async function getLiveResolvePayload(channelIdRaw: string): Promise<{
 
 export function applyApiCorsHeaders(req: IncomingMessage, res: ServerResponse): boolean {
   const origin = req.headers.origin;
-  if (origin) {
+  if (origin && origin !== 'null') {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   } else {
@@ -1083,7 +1103,8 @@ export async function handleHlsProxy(
         text,
         upstream.url || safeTarget.toString(),
         entry.r || '',
-        entry.a
+        entry.a,
+        getRequestOrigin(req)
       );
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');

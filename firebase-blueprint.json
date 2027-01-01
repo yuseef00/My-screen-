@@ -184,12 +184,148 @@
         "progressPercent",
         "updatedAt"
       ]
+    },
+    "AdminAccount": {
+      "title": "AdminAccount",
+      "description": "Explicitly authorized admin record for Shashty control panel access.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Published APK/IPK/Store app update record managed by Shashty admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^v?[0-9]+(\\.[0-9]+){1,3}(-[a-zA-Z0-9.-]+)?$"
+        },
+        "isMandatory": {
+          "type": "boolean"
+        },
+        "downloadUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 600,
+          "pattern": "^https?://"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "publishedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "isMandatory",
+        "downloadUrl",
+        "notes",
+        "isActive",
+        "publishedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GlobalAnnouncement": {
+      "title": "GlobalAnnouncement",
+      "description": "Global notification banner published by admins for Shashty users.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "level": {
+          "type": "string",
+          "enum": ["info", "warning", "update"]
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "message",
+        "level",
+        "isActive",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-only user profile and appearance preferences."
+      "description": "Owner-only user profile and appearance preferences; admin-listable for subscriber overview."
     },
     "/users/{userId}/favorites/{itemId}": {
       "schema": { "$ref": "#/entities/FavoriteItem" },
@@ -198,6 +334,18 @@
     "/users/{userId}/watchProgress/{itemId}": {
       "schema": { "$ref": "#/entities/WatchProgressRecord" },
       "description": "User resume-playback history per series/movie."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminAccount" },
+      "description": "Read-only admin authorization records managed outside client writes."
+    },
+    "/appReleases/{releaseId}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Publicly readable app release versions; admin-only writes."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/GlobalAnnouncement" },
+      "description": "Publicly readable global announcements; admin-only writes."
     }
   }
 }

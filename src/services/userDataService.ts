@@ -306,6 +306,7 @@ export async function addFavoriteInFirestore(
   if (!ensuredProfiles.has(uid) && auth.currentUser) {
     await ensureUserProfile(auth.currentUser, fallbackSettings);
   }
+  if (!ensuredProfiles.has(uid)) return;
   const safeId = toSafeFirestoreId(item.id);
   const path = `users/${uid}/favorites/${safeId}`;
   const ref = doc(db, 'users', uid, 'favorites', safeId);
@@ -419,6 +420,7 @@ export async function saveWatchProgressInFirestore(
   if (!ensuredProfiles.has(uid) && auth.currentUser) {
     await ensureUserProfile(auth.currentUser, fallbackSettings);
   }
+  if (!ensuredProfiles.has(uid)) return;
 
   const safeId = toSafeFirestoreId(params.item.id);
   const path = `users/${uid}/watchProgress/${safeId}`;
@@ -444,16 +446,15 @@ export async function saveWatchProgressInFirestore(
   }
 
   try {
-    const existingSnap = await getDoc(ref);
-    if (existingSnap.exists()) {
-      await updateDoc(ref, commonFields);
-    } else {
-      await setDoc(ref, {
+    await setDoc(
+      ref,
+      {
         userId: uid,
         itemId: safeId,
         ...commonFields,
-      });
-    }
+      },
+      { merge: true }
+    );
   } catch (error) {
     if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, OperationType.WRITE, path);

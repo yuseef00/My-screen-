@@ -8,6 +8,7 @@ import {
   Clapperboard,
   Film,
   Flame,
+  Megaphone,
   Search,
   Star,
   User,
@@ -21,6 +22,7 @@ import {
   toArabicDigits,
 } from '../utils/catalogLogic';
 import { normalizeRemoteAction } from '../utils/tvPlatform';
+import type { AnnouncementRecord } from '../utils/appUpdates';
 import type {
   FavoriteEpisodeUpdate,
   MediaItem,
@@ -36,6 +38,7 @@ interface TopBarProps {
   searchOpen: boolean;
   searchQuery: string;
   favoriteUpdates: FavoriteEpisodeUpdate[];
+  announcements?: AnnouncementRecord[];
   onNavigateHome: () => void;
   onNavigateSection: (section: Exclude<SectionId, 'home'>) => void;
   onNavigateSettings: () => void;
@@ -62,6 +65,7 @@ export function TopBar({
   searchOpen,
   searchQuery,
   favoriteUpdates,
+  announcements = [],
   onNavigateHome,
   onNavigateSection,
   onNavigateSettings,
@@ -120,48 +124,18 @@ export function TopBar({
           : '';
 
   return (
-    <header className="sticky top-0 z-40 bg-[var(--surface-base)]/95 border-b border-line shadow-sm">
-      <div className="max-w-[1600px] mx-auto px-3 sm:px-5 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
-        {/* Right (RTL Start): Brand + Navigation */}
-        <div className="flex items-center gap-3 sm:gap-6 lg:gap-8 min-w-0">
+    <header className="sticky top-0 z-40 glass-rail border-b">
+      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        {/* Right (RTL Start): Brand */}
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onNavigateHome}
             aria-label="العودة إلى الرئيسية — شاشتي"
-            className="tv-focus rounded-lg px-1 py-1 shrink-0 cursor-pointer"
+            className="tv-focus rounded-xl px-1 py-1 shrink-0 cursor-pointer"
           >
             <BrandLogo />
           </button>
-
-          <nav aria-label="التنقل الرئيسي" className="hidden md:flex items-center gap-2 lg:gap-5">
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeNavId === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() =>
-                    item.id === 'home' ? onNavigateHome() : onNavigateSection(item.id)
-                  }
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`tv-focus relative px-2.5 py-2 text-base font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    isActive
-                      ? 'accent-text'
-                      : 'text-muted hover:text-ink'
-                  }`}
-                >
-                  {item.label}
-                  {isActive && (
-                    <span
-                      className="absolute bottom-0 inset-x-2 h-0.5 rounded-full"
-                      style={{ backgroundColor: 'var(--accent)' }}
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
         </div>
 
         {/* Left (RTL End): Upgraded Search Button + Notifications + Account */}
@@ -204,14 +178,14 @@ export function TopBar({
                   : 'surface-elevated text-ink hover:border-[var(--accent)]'
               }`}
             >
-              {favoriteUpdates.length > 0 ? (
+              {favoriteUpdates.length + announcements.length > 0 ? (
                 <BellRing className="w-[18px] h-[18px]" strokeWidth={2} aria-hidden="true" />
               ) : (
                 <Bell className="w-[18px] h-[18px]" strokeWidth={2} aria-hidden="true" />
               )}
-              {favoriteUpdates.length > 0 && (
+              {favoriteUpdates.length + announcements.length > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[19px] h-[19px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm">
-                  {toArabicDigits(favoriteUpdates.length)}
+                  {toArabicDigits(favoriteUpdates.length + announcements.length)}
                 </span>
               )}
             </button>
@@ -226,8 +200,8 @@ export function TopBar({
                     <div className="flex flex-col">
                       <span className="text-sm font-bold text-ink">إشعارات شاشتي</span>
                       <span className="text-[11px] text-muted tabular-nums">
-                        {favoriteUpdates.length > 0
-                          ? `${toArabicDigits(favoriteUpdates.length)} تحديث جديد بمفضلتك`
+                        {favoriteUpdates.length + announcements.length > 0
+                          ? `${toArabicDigits(favoriteUpdates.length + announcements.length)} تنبيه جديد`
                           : 'كل التنبيهات محدثة'}
                       </span>
                     </div>
@@ -247,7 +221,24 @@ export function TopBar({
                   )}
                 </div>
 
-                {favoriteUpdates.length === 0 ? (
+                {announcements.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    {announcements.map((ann) => (
+                      <div
+                        key={ann.id}
+                        className="p-3 rounded-xl bg-[#06B6D4]/12 border border-[#4CD7F6]/35 flex flex-col gap-1 text-right"
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-label font-bold text-[#4CD7F6]">
+                          <Megaphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{ann.title}</span>
+                        </div>
+                        <p className="text-xs text-ink/90 leading-relaxed">{ann.message}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {favoriteUpdates.length === 0 && announcements.length === 0 ? (
                   <div className="py-5 px-3 flex flex-col items-center text-center gap-2.5">
                     <span className="w-11 h-11 rounded-2xl surface-elevated flex items-center justify-center text-muted">
                       <Bell className="w-5 h-5" strokeWidth={1.8} aria-hidden="true" />
@@ -267,7 +258,7 @@ export function TopBar({
                       تصفح المسلسلات
                     </button>
                   </div>
-                ) : (
+                ) : favoriteUpdates.length > 0 ? (
                   <div className="flex flex-col gap-2 max-h-80 overflow-y-auto">
                     {favoriteUpdates.map((upd) => (
                       <button
@@ -284,10 +275,10 @@ export function TopBar({
                             src={upd.posterUrl}
                             alt={upd.title}
                             theme={{
-                              from: '#0c2330',
-                              via: '#103747',
-                              to: '#0a0f12',
-                              accent: '#38bdf8',
+                              from: '#0e141a',
+                              via: '#1a2027',
+                              to: '#090f15',
+                              accent: '#4cd7f6',
                               motif: 'cinema',
                             }}
                             className="absolute inset-0 w-full h-full"
@@ -309,7 +300,7 @@ export function TopBar({
                       </button>
                     ))}
                   </div>
-                )}
+                ) : null}
               </div>
             )}
           </div>

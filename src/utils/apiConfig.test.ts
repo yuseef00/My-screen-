@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_PACKAGED_API_ORIGIN,
   getEffectiveApiOrigin,
+  hasCustomApiOrigin,
   isPackagedAppRuntime,
   normalizeBaseOrigin,
   resolveApiUrl,
@@ -67,4 +68,16 @@ test('shouldRegisterServiceWorker disables SW inside file:// and Capacitor nativ
   assert.equal(shouldRegisterServiceWorker({ protocol: 'file:' }), false);
   assert.equal(shouldRegisterServiceWorker({ protocol: 'https:', isCapacitorNative: true }), false);
   assert.equal(shouldRegisterServiceWorker({ protocol: 'https:', buildTarget: 'android' }), false);
+});
+
+test('hasCustomApiOrigin detects explicit backend URL overrides', () => {
+  assert.equal(hasCustomApiOrigin({ protocol: 'file:' }), false);
+  assert.equal(
+    hasCustomApiOrigin({ protocol: 'file:', configuredBaseUrl: 'https://shashty.vercel.app' }),
+    true
+  );
+  assert.equal(
+    hasCustomApiOrigin({ protocol: 'file:', configuredBaseUrl: 'not-a-url' }),
+    false
+  );
 });

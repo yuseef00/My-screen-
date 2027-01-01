@@ -30,7 +30,7 @@ export function MediaCard({
       <button
         type="button"
         onClick={() => onOpen(item.id)}
-        className="surface-card tv-focus rounded-2xl overflow-hidden text-right flex flex-col cursor-pointer group"
+        className="glass-live-tile tv-focus rounded-2xl overflow-hidden text-right flex flex-col cursor-pointer group"
       >
         <div className="relative aspect-[16/10] w-full shrink-0 overflow-hidden bg-[#1c2836] flex items-center justify-center p-3">
           <PosterArtwork
@@ -65,7 +65,7 @@ export function MediaCard({
         </div>
 
         <div className="p-2.5 sm:p-3.5 flex flex-col gap-1 min-w-0">
-          <span dir="auto" className="text-[13px] sm:text-sm font-bold text-ink line-clamp-1">
+          <span dir="auto" className="font-title text-[13px] sm:text-sm font-bold text-ink line-clamp-1">
             {item.title}
           </span>
           <div className="flex items-center justify-between gap-2 text-xs text-muted">
@@ -83,7 +83,7 @@ export function MediaCard({
       onClick={() => onOpen(item.id)}
       className="surface-card tv-focus rounded-2xl overflow-hidden text-right flex flex-col cursor-pointer group"
     >
-      <div className="relative aspect-[3/4] w-full shrink-0 overflow-hidden bg-slate-900">
+      <div className="relative aspect-[3/4] w-full shrink-0 overflow-hidden bg-[#090F15]">
         <PosterArtwork
           src={item.posterUrl}
           alt={item.title}
@@ -94,7 +94,7 @@ export function MediaCard({
 
         {/* Subtle bottom scrim only for clean episode/progress readability */}
         <div
-          className="absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/80 via-black/30 to-transparent pointer-events-none"
+          className="absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-[#090F15]/85 via-[#090F15]/30 to-transparent pointer-events-none"
           aria-hidden="true"
         />
 
@@ -121,7 +121,7 @@ export function MediaCard({
 
         {/* Episode count badge */}
         {latestEp > 1 && (
-          <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/75 text-[11px] font-bold text-white tabular-nums">
+          <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-md bg-[#090F15]/80 border border-white/10 text-[11px] font-bold text-[#DDE3EC] tabular-nums">
             ح {toArabicDigits(latestEp)}
           </span>
         )}
@@ -139,13 +139,13 @@ export function MediaCard({
 
       {/* Crisp Metadata Footer (adapts cleanly to Day/Night mode) */}
       <div className="p-2.5 sm:p-3.5 flex flex-col gap-1 min-w-0">
-        <span dir="auto" className="text-[13px] sm:text-sm font-bold text-ink line-clamp-1">
+        <span dir="auto" className="font-title text-[13px] sm:text-sm font-bold text-ink line-clamp-1">
           {item.title}
         </span>
         <div className="flex items-center justify-between gap-2 text-xs text-muted">
           <span className="truncate">{item.genre}</span>
-          <span className="inline-flex items-center gap-1 shrink-0 font-semibold text-ink tabular-nums">
-            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1 shrink-0 font-semibold star-gold tabular-nums">
+            <Star className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
             {formatRatingArabic(item.rating)}
           </span>
         </div>

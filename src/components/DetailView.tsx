@@ -209,133 +209,109 @@ export function DetailView({
         </div>
       </div>
 
-      {/* Upgraded Cinematic Detail Hero */}
+      {/* Frosted-Glass Episode Preview Banner */}
       <section
         aria-label={`تفاصيل ${item.title}`}
-        className="relative rounded-2xl overflow-hidden bg-[#0b1016] border border-line shadow-xl"
+        className="surface-panel rounded-[28px] p-5 sm:p-7 lg:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center shadow-2xl border border-[#4CD7F6]/30"
       >
-        {/* Subtle ambient backdrop */}
-        <div className="absolute inset-0 overflow-hidden" aria-hidden="true">
-          <PosterArtwork
-            src={item.backdropUrl || item.posterUrl}
-            alt=""
-            theme={item.posterTheme}
-            className="w-full h-full scale-105 opacity-30"
-          />
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'linear-gradient(to left, rgba(9,13,17,0.96) 0%, rgba(9,13,17,0.84) 55%, rgba(9,13,17,0.7) 100%)',
-            }}
-          />
+        {/* Right (RTL Start): Series Info & Actions */}
+        <div className="lg:col-span-7 flex flex-col gap-4 text-right order-2 lg:order-1">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm">
+            <span className="px-3.5 py-1 rounded-full accent-bg-soft border font-label font-semibold">
+              {activeSeason?.label}
+              {activeEpisode && item.category === 'series'
+                ? ` · الحلقة ${toArabicDigits(activeEpisode.number)}`
+                : ` · ${item.genre}`}
+            </span>
+            <span className="inline-flex items-center gap-1 star-gold font-bold tabular-nums">
+              <Star className="w-4 h-4 fill-current" aria-hidden="true" />
+              {formatRatingArabic(item.rating)}
+            </span>
+            <span className="inline-flex items-center gap-1 text-muted tabular-nums">
+              <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+              {toArabicDigits(item.year)}
+            </span>
+            {item.category === 'series' && sortedEpisodes.length > 0 && (
+              <span className="inline-flex items-center gap-1 text-muted tabular-nums">
+                <Clapperboard className="w-3.5 h-3.5 accent-text" aria-hidden="true" />
+                {toArabicDigits(sortedEpisodes.length)} حلقة
+              </span>
+            )}
+          </div>
+
+          <h1 className="font-display font-extrabold text-2xl sm:text-4xl lg:text-[42px] text-ink leading-tight [text-wrap:balance]">
+            {item.title}
+          </h1>
+
+          <p className="text-sm sm:text-base text-muted leading-relaxed max-w-[60ch]">
+            {activeEpisode?.description || item.description}
+          </p>
+
+          {/* Primary & Secondary Actions */}
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() =>
+                activeEpisode && onPlayEpisode(item, activeSeason?.number ?? 1, activeEpisode)
+              }
+              className="tv-focus inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm sm:text-base font-label font-bold accent-bg hover:opacity-95 active:scale-95 transition-all cursor-pointer shadow-lg"
+            >
+              <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+              <span>
+                {item.category === 'series' && activeEpisode
+                  ? resumePercent > 5
+                    ? `متابعة الحلقة ${toArabicDigits(activeEpisode.number)} (${formatDurationArabic(
+                        savedItemProgress?.currentTimeSec ?? 0
+                      )})`
+                    : `تشغيل الحلقة ${toArabicDigits(activeEpisode.number)}`
+                  : resumePercent > 5
+                    ? `متابعة المشاهدة (${formatDurationArabic(
+                        savedItemProgress?.currentTimeSec ?? 0
+                      )})`
+                    : 'مشاهدة الآن'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(item.id)}
+              className={`tv-focus inline-flex items-center gap-2 px-5 py-3 rounded-full text-sm sm:text-base font-label font-semibold border transition-colors cursor-pointer ${
+                isFavorite
+                  ? 'bg-rose-500/15 border-rose-400/60 text-rose-400'
+                  : 'surface-elevated text-ink hover:border-[var(--accent)]'
+              }`}
+            >
+              <Heart
+                className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{isFavorite ? 'في المفضلة' : 'إضافة للمفضلة'}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="relative z-10 p-6 lg:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
-          {/* Uncropped Poster Artwork */}
-          <div className="lg:col-span-3 flex justify-center lg:justify-start">
-            <div className="relative w-48 sm:w-56 lg:w-full max-w-[240px] aspect-[3/4] rounded-2xl overflow-hidden border border-white/20 shadow-2xl bg-[#090d11]">
-              <PosterArtwork
-                src={item.posterUrl || item.backdropUrl}
-                alt={item.title}
-                theme={item.posterTheme}
-                className="absolute inset-0 w-full h-full"
-                imgClassName="object-contain bg-[#090d11]"
-              />
-            </div>
-          </div>
-
-          {/* Series / Movie Info & Actions */}
-          <div className="lg:col-span-9 flex flex-col gap-4 text-right">
-            <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-slate-300">
-              <span className="px-3 py-1 rounded-full bg-white/10 border border-white/15 font-semibold text-sky-300">
-                {item.genre}
-              </span>
-              <span className="inline-flex items-center gap-1.5 tabular-nums">
-                <Calendar className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                {toArabicDigits(item.year)}
-              </span>
-              <span className="inline-flex items-center gap-1 text-white font-bold tabular-nums">
-                <Star className="w-4 h-4 fill-amber-400 text-amber-400" aria-hidden="true" />
-                {formatRatingArabic(item.rating)}
-              </span>
-              {item.category === 'series' && sortedEpisodes.length > 0 && (
-                <span className="inline-flex items-center gap-1.5 tabular-nums text-slate-200">
-                  <Clapperboard className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-                  {toArabicDigits(sortedEpisodes.length)} حلقة
-                </span>
-              )}
-              <span className="inline-flex items-center gap-1.5 tabular-nums text-slate-300">
-                <Clock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                {activeEpisode?.durationLabel || item.durationLabel}
-              </span>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <h1 className="text-3xl lg:text-5xl font-bold text-white leading-tight [text-wrap:balance]">
-                {item.title}
-              </h1>
-              {activeEpisode && (
-                <p className="text-base sm:text-lg font-semibold text-sky-300">
-                  {activeSeason?.label} ·{' '}
-                  {item.category === 'series'
-                    ? `الحلقة ${toArabicDigits(activeEpisode.number)}`
-                    : activeEpisode.title}
-                </p>
-              )}
-            </div>
-
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-[65ch]">
-              {activeEpisode?.description || item.description}
-            </p>
-
-            {/* Primary & Secondary Actions */}
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() =>
-                  activeEpisode && onPlayEpisode(item, activeSeason?.number ?? 1, activeEpisode)
-                }
-                className="tv-focus inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full text-sm sm:text-base font-bold accent-bg hover:opacity-95 transition-opacity cursor-pointer shadow-lg"
-              >
-                <Play className="w-5 h-5 fill-current" aria-hidden="true" />
-                <span>
-                  {item.category === 'series' && activeEpisode
-                    ? resumePercent > 5
-                      ? `متابعة الحلقة ${toArabicDigits(activeEpisode.number)} (${formatDurationArabic(
-                          savedItemProgress?.currentTimeSec ?? 0
-                        )})`
-                      : `مشاهدة الحلقة ${toArabicDigits(activeEpisode.number)}`
-                    : resumePercent > 5
-                      ? `متابعة المشاهدة (${formatDurationArabic(
-                          savedItemProgress?.currentTimeSec ?? 0
-                        )})`
-                      : 'مشاهدة الآن'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(item.id)}
-                className={`tv-focus inline-flex items-center gap-2 px-5 py-3.5 rounded-full text-sm sm:text-base font-semibold border transition-colors cursor-pointer ${
-                  isFavorite
-                    ? 'bg-rose-600/20 border-rose-400/60 text-rose-200'
-                    : 'bg-white/10 border-white/20 text-white hover:bg-white/20'
-                }`}
-              >
-                <Heart
-                  className={`w-4 h-4 ${isFavorite ? 'fill-rose-400 text-rose-400' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>{isFavorite ? 'في المفضلة' : 'إضافة للمفضلة'}</span>
-              </button>
-            </div>
-          </div>
+        {/* Left (RTL End): 16:9 Frosted Episode Preview Frame */}
+        <div className="lg:col-span-5 relative rounded-[20px] overflow-hidden border border-[#4CD7F6]/40 aspect-video shadow-xl bg-[#090F15] order-1 lg:order-2">
+          <PosterArtwork
+            src={activeEpisode?.thumbnail || item.backdropUrl || item.posterUrl}
+            alt={item.title}
+            theme={item.posterTheme}
+            className="absolute inset-0 w-full h-full"
+            imgClassName="object-contain bg-[#090F15]"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-t from-[#090F15]/85 via-transparent to-transparent pointer-events-none"
+          />
+          <span className="absolute bottom-3 right-3 px-3 py-1 rounded-xl bg-[#1A2027]/85 backdrop-blur-md border border-[#4CD7F6]/40 text-xs font-label font-semibold text-[#DDE3EC] tabular-nums inline-flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 text-[#4CD7F6]" aria-hidden="true" />
+            <span>{activeEpisode?.durationLabel || item.durationLabel} · HD</span>
+          </span>
         </div>
       </section>
 
       {/* Upgraded Seasons & Episodes Workspace */}
-      <section aria-label="الحلقات" className="surface-panel rounded-2xl p-5 sm:p-6 flex flex-col gap-5">
+      <section aria-label="الحلقات" className="surface-panel rounded-[28px] p-5 sm:p-6 flex flex-col gap-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-xl font-bold text-ink">

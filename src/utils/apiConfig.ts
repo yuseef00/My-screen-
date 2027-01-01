@@ -1,5 +1,4 @@
-export const DEFAULT_PACKAGED_API_ORIGIN =
-  'https://ais-pre-q25mq7ntw53nzwm7j4jsfs-268599048625.us-east1.run.app';
+export const DEFAULT_PACKAGED_API_ORIGIN = 'https://shsti-tv.vercel.app';
 
 export interface RuntimeOriginEnv {
   protocol?: string;
@@ -24,18 +23,47 @@ export function normalizeBaseOrigin(rawUrl: string | undefined | null): string {
   }
 }
 
+export const API_BASE_URL_STORAGE_KEY = 'shashty_api_base_url';
+
+export function getSavedApiBaseUrl(): string {
+  if (typeof window === 'undefined' || !window.localStorage) return '';
+  try {
+    return normalizeBaseOrigin(window.localStorage.getItem(API_BASE_URL_STORAGE_KEY));
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedApiBaseUrl(rawUrl: string): string {
+  const normalized = normalizeBaseOrigin(rawUrl);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      if (normalized) {
+        window.localStorage.setItem(API_BASE_URL_STORAGE_KEY, normalized);
+      } else {
+        window.localStorage.removeItem(API_BASE_URL_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage write errors inside restricted TV WebViews
+    }
+  }
+  return normalized;
+}
+
 export function detectRuntimeOriginEnv(): RuntimeOriginEnv {
-  const configuredBaseUrl =
+  const buildConfiguredBaseUrl =
     typeof import.meta !== 'undefined' && import.meta.env
       ? (import.meta.env.VITE_API_BASE_URL as string | undefined)
       : undefined;
+  const savedBaseUrl = getSavedApiBaseUrl();
+  const configuredBaseUrl = savedBaseUrl || buildConfiguredBaseUrl;
   const buildTarget =
     typeof import.meta !== 'undefined' && import.meta.env
       ? (import.meta.env.VITE_BUILD_TARGET as string | undefined)
       : undefined;
 
   if (typeof window === 'undefined') {
-    return { configuredBaseUrl, buildTarget };
+    return { configuredBaseUrl: buildConfiguredBaseUrl, buildTarget };
   }
 
   const cap = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
@@ -56,6 +84,10 @@ export function isPackagedAppRuntime(env: RuntimeOriginEnv = detectRuntimeOrigin
   if (env.isCapacitorNative) return true;
   if (env.buildTarget === 'android' || env.buildTarget === 'webos') return true;
   return false;
+}
+
+export function hasCustomApiOrigin(env: RuntimeOriginEnv = detectRuntimeOriginEnv()): boolean {
+  return Boolean(normalizeBaseOrigin(env.configuredBaseUrl));
 }
 
 export function getEffectiveApiOrigin(env: RuntimeOriginEnv = detectRuntimeOriginEnv()): string {

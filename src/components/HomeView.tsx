@@ -3,6 +3,7 @@ import {
   Clock,
   Flame,
   Play,
+  PlayCircle,
   Radio,
   Sparkles,
   Star,
@@ -15,6 +16,7 @@ import { resolveStaticAssetUrl } from '../utils/apiConfig';
 import {
   calculateProgressPercent,
   formatRatingArabic,
+  getLatestEpisodeNumber,
   toArabicDigits,
 } from '../utils/catalogLogic';
 import type { MediaItem, SectionId, WatchProgressEntry } from '../types/media';
@@ -28,6 +30,16 @@ interface HomeViewProps {
   onOpenSection: (section: Exclude<SectionId, 'home'>) => void;
 }
 
+function compactDisplayTitle(title: string): string {
+  const cleaned = title
+    .replace(/^\s*(?:فيلم|مسلسل)\s+/i, '')
+    .replace(/\s*(?:مترجم|مترجمة|مدبلج|مدبلجة|اون\s*لاين|أون\s*لاين|كامل|HD|WEB-?DL|BluRay|4K|1080p|720p)+\s*$/gi, '')
+    .replace(/\s*(?:مترجم|مترجمة|مدبلج|مدبلجة|اون\s*لاين|أون\s*لاين|HD|WEB-?DL|BluRay|4K)\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || title;
+}
+
 export function HomeView({
   items,
   watchProgress,
@@ -37,19 +49,35 @@ export function HomeView({
   onOpenSection,
 }: HomeViewProps) {
   const featured = items.find((i) => i.isFeatured) || items[0];
-  const liveItems = items.filter((i) => i.category === 'live').slice(0, 6);
-  const trendingItems = items
-    .filter((i) => i.category !== 'live' && i.id !== featured?.id)
-    .slice(0, 6);
-  const movieGrid = items
+
+  const moviesBento = items
     .filter((i) => i.category === 'movie' && i.id !== featured?.id)
-    .slice(0, 6);
+    .slice(0, 3);
+  const seriesBento = items
+    .filter((i) => i.category === 'series' && i.id !== featured?.id)
+    .slice(0, 3);
+  const liveBento = items.filter((i) => i.category === 'live').slice(0, 3);
+
+  const bentoUsedIds = new Set<string>([
+    ...(featured ? [featured.id] : []),
+    ...moviesBento.map((i) => i.id),
+    ...seriesBento.map((i) => i.id),
+  ]);
+
+  const trendingBento = items
+    .filter((i) => i.category !== 'live' && !bentoUsedIds.has(i.id))
+    .slice(0, 3);
+  const fallbackTrending =
+    trendingBento.length >= 3
+      ? trendingBento
+      : items.filter((i) => i.category !== 'live' && i.id !== featured?.id).slice(0, 3);
+
   const sportsItems = items.filter((i) => i.category === 'sports').slice(0, 2);
   const newEpisodeSeries = items
     .filter((i) => i.category === 'series' && (i.hasNewEpisode || updatedFavoriteIds.has(i.id)))
-    .slice(0, 12);
+    .slice(0, 10);
   const allSeries = items.filter((i) => i.category === 'series');
-  const previewSeries = allSeries.slice(0, 18);
+  const previewSeries = allSeries.slice(0, 15);
 
   const progressMap = new Map(watchProgress.map((p) => [p.itemId, p]));
   const continueItems = watchProgress
@@ -65,91 +93,101 @@ export function HomeView({
 
   if (!featured) {
     return (
-      <div className="surface-panel rounded-2xl p-10 text-center flex flex-col items-center gap-4">
+      <div className="surface-panel rounded-[28px] p-10 text-center flex flex-col items-center gap-4">
         <img
           src={resolveStaticAssetUrl('/assets/aistudio/jpeg_6e6ea67d.png')}
           alt="شاشتي"
-          className="w-28 h-28 rounded-2xl object-contain animate-pulse"
+          className="w-24 h-24 rounded-2xl object-contain animate-pulse"
         />
-        <h2 className="text-xl font-bold text-ink">جارٍ تجهيز مكتبة شاشتي...</h2>
-        <p className="text-muted">لحظات وتظهر جميع المسلسلات والأفلام.</p>
+        <h2 className="font-display text-xl font-bold text-ink">جارٍ تجهيز مكتبة شاشتي...</h2>
+        <p className="text-muted text-sm">لحظات وتظهر جميع المسلسلات والأفلام والقنوات.</p>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-6 lg:gap-8 min-w-0">
-      {/* Compact Cinematic Hero Banner */}
+    <div className="flex flex-col gap-8 lg:gap-10 min-w-0">
+      {/* Atmospheric Frosted TV Hero Banner */}
       <section
-        aria-label="العمل المميز"
-        className="relative rounded-2xl overflow-hidden flex items-center bg-[#0b1016] border border-line shadow-xl"
+        aria-label="العرض الرئيسي"
+        className="relative rounded-[28px] overflow-hidden bg-[#090F15] border border-[#4CD7F6]/35 shadow-2xl min-h-[290px] sm:min-h-[320px] flex items-center"
       >
+        {/* Full-bleed atmospheric backdrop */}
         <div className="absolute inset-0 overflow-hidden" aria-hidden="true">
           <PosterArtwork
             src={featured.backdropUrl || featured.posterUrl}
             alt=""
             theme={featured.posterTheme}
-            className="w-full h-full scale-105 opacity-35"
+            className="w-full h-full scale-105 opacity-45"
             imgClassName="object-center"
           />
           <div
             className="absolute inset-0"
             style={{
               background:
-                'linear-gradient(to left, rgba(9,13,17,0.95) 0%, rgba(9,13,17,0.82) 55%, rgba(9,13,17,0.62) 100%)',
+                'linear-gradient(to left, rgba(9,15,21,0.96) 0%, rgba(9,15,21,0.82) 48%, rgba(9,15,21,0.38) 100%)',
+            }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(to top, rgba(14,20,26,0.92) 0%, rgba(14,20,26,0) 45%, rgba(9,15,21,0.5) 100%)',
             }}
           />
         </div>
 
-        <div className="relative z-10 w-full p-4 sm:p-6 lg:p-7 grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 items-center">
-          <div className="md:col-span-8 lg:col-span-9 flex flex-col gap-2.5 sm:gap-3 order-2 md:order-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-300">
-              <span className="text-sky-400 font-bold">اختيار اليوم</span>
-              <span aria-hidden="true">·</span>
-              <span>{featured.genre}</span>
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums">{toArabicDigits(featured.year)}</span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1 tabular-nums text-white font-semibold">
-                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" aria-hidden="true" />
+        <div className="relative z-10 w-full p-5 sm:p-7 lg:p-9 grid grid-cols-1 md:grid-cols-12 gap-5 lg:gap-8 items-center">
+          {/* Right (RTL Start): Title, badges, description, CTAs */}
+          <div className="md:col-span-8 flex flex-col gap-3 sm:gap-3.5 order-2 md:order-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="px-3.5 py-1 rounded-full bg-[#06B6D4]/20 backdrop-blur-md border border-[#4CD7F6]/50 text-[#4CD7F6] text-xs font-label font-semibold">
+                اختيار اليوم
+              </span>
+              <span className="inline-flex items-center gap-1 text-[#FFB873] text-xs sm:text-sm font-bold tabular-nums">
+                <Star className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                 {formatRatingArabic(featured.rating)}
+              </span>
+              <span className="text-xs sm:text-sm text-[#BCC9CD]">
+                {featured.genre} · {toArabicDigits(featured.year)}
               </span>
             </div>
 
-            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-white leading-tight [text-wrap:balance]">
+            <h1 className="font-display font-extrabold text-2xl sm:text-4xl lg:text-[42px] text-[#DDE3EC] leading-tight [text-wrap:balance]">
               {featured.title}
             </h1>
 
-            <p className="text-xs sm:text-sm lg:text-base text-slate-300 leading-relaxed line-clamp-2 max-w-[60ch]">
+            <p className="text-xs sm:text-sm lg:text-base text-[#BCC9CD] leading-relaxed line-clamp-2 max-w-[56ch]">
               {featured.description}
             </p>
 
-            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={() => onPlayItem(featured)}
-                className="tv-focus inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 rounded-full font-bold text-sm accent-bg hover:opacity-95 transition-opacity cursor-pointer shadow-lg"
+                className="tv-focus inline-flex items-center gap-2 px-6 py-2.5 sm:py-3 rounded-full bg-[#06B6D4] text-[#00424F] font-label font-bold text-sm hover:opacity-95 active:scale-95 transition-all shadow-lg cursor-pointer"
               >
-                <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" aria-hidden="true" />
-                <span>مشاهدة الآن</span>
+                <PlayCircle className="w-5 h-5" strokeWidth={2.2} aria-hidden="true" />
+                <span>شاهد الآن</span>
               </button>
               <button
                 type="button"
                 onClick={() => onOpenDetail(featured.id)}
-                className="tv-focus inline-flex items-center gap-1.5 px-4 sm:px-5 py-2.5 rounded-full font-semibold text-sm bg-white/10 hover:bg-white/20 border border-white/20 text-white transition-colors cursor-pointer"
+                className="tv-focus inline-flex items-center gap-1.5 px-5 py-2.5 sm:py-3 rounded-full bg-[#1A2027]/70 backdrop-blur-xl border border-[#4CD7F6]/35 text-[#DDE3EC] font-label font-semibold text-sm hover:border-[#4CD7F6]/75 transition-colors cursor-pointer"
               >
-                <span>التفاصيل</span>
+                <span>تفاصيل الحلقات</span>
                 <ChevronLeft className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </div>
 
-          <div className="md:col-span-4 lg:col-span-3 flex justify-center md:justify-end order-1 md:order-2">
+          {/* Left (RTL End): Crisp uncropped hero poster */}
+          <div className="md:col-span-4 flex justify-center md:justify-end order-1 md:order-2">
             <button
               type="button"
               onClick={() => onOpenDetail(featured.id)}
               aria-label={`فتح ${featured.title}`}
-              className="tv-focus relative rounded-2xl overflow-hidden border border-white/20 shadow-2xl bg-[#090d11] cursor-pointer max-w-[152px] sm:max-w-[176px] lg:max-w-[200px] w-full aspect-[3/4] shrink-0 group"
+              className="tv-focus relative rounded-[20px] overflow-hidden border border-[#4CD7F6]/45 shadow-2xl bg-[#090F15] cursor-pointer max-w-[152px] sm:max-w-[180px] lg:max-w-[200px] w-full aspect-[3/4] shrink-0 group"
             >
               <PosterArtwork
                 src={featured.posterUrl || featured.backdropUrl}
@@ -157,40 +195,146 @@ export function HomeView({
                 theme={featured.posterTheme}
                 fit="contain"
                 className="absolute inset-0 w-full h-full"
-                imgClassName="bg-[#090d11] transition-transform duration-300 group-hover:scale-[1.03]"
+                imgClassName="bg-[#090F15] transition-transform duration-300 group-hover:scale-[1.03]"
               />
             </button>
           </div>
         </div>
       </section>
 
-      {/* Live Channels Row */}
-      {liveItems.length > 0 && (
-        <section aria-label="بث مباشر" className="flex flex-col gap-3 sm:gap-4">
+      {/* 2×2 Frosted-Glass Bento Grid */}
+      <section
+        aria-label="الأقسام الرئيسية"
+        className="grid grid-cols-1 xl:grid-cols-2 gap-7 lg:gap-8"
+      >
+        {/* Quadrant 1 (Top-Right): الأفلام */}
+        <div className="flex flex-col gap-3.5 min-w-0">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Radio className="w-5 h-5 accent-text" strokeWidth={2} aria-hidden="true" />
-              <h2 className="text-lg sm:text-xl font-bold text-ink">بث مباشر</h2>
-            </div>
+            <h2 className="font-headline text-xl sm:text-[22px] font-bold text-ink">
+              الأفلام
+            </h2>
+            <button
+              type="button"
+              onClick={() => onOpenSection('movies')}
+              className="tv-focus font-label text-sm font-semibold accent-text hover:opacity-80 cursor-pointer rounded-md px-1"
+            >
+              عرض الكل
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-3 sm:gap-4 items-stretch">
+            {moviesBento.map((movie) => (
+              <button
+                key={`bento-m-${movie.id}`}
+                type="button"
+                onClick={() => onOpenDetail(movie.id)}
+                className="surface-card tv-focus h-full rounded-2xl overflow-hidden flex flex-col text-right cursor-pointer group"
+              >
+                <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#090F15] shrink-0">
+                  <PosterArtwork
+                    src={movie.posterUrl}
+                    alt={movie.title}
+                    theme={movie.posterTheme}
+                    className="absolute inset-0 w-full h-full"
+                    imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                  />
+                </div>
+                <div className="p-2.5 sm:p-3 flex flex-col gap-1 flex-1 justify-between min-w-0">
+                  <span dir="auto" title={movie.title} className="font-title text-xs sm:text-sm font-bold text-ink line-clamp-1">
+                    {compactDisplayTitle(movie.title)}
+                  </span>
+                  <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-muted tabular-nums">
+                    <span className="inline-flex items-center gap-0.5 star-gold font-semibold shrink-0">
+                      <Star className="w-3 h-3 fill-current" aria-hidden="true" />
+                      {formatRatingArabic(movie.rating)}
+                    </span>
+                    <span className="truncate">{toArabicDigits(movie.year)}</span>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Quadrant 2 (Top-Left): المسلسلات */}
+        <div className="flex flex-col gap-3.5 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-headline text-xl sm:text-[22px] font-bold text-ink">
+              المسلسلات
+            </h2>
+            <button
+              type="button"
+              onClick={() => onOpenSection('series')}
+              className="tv-focus font-label text-sm font-semibold accent-text hover:opacity-80 cursor-pointer rounded-md px-1"
+            >
+              عرض الكل
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-3 sm:gap-4 items-stretch">
+            {seriesBento.map((ser) => {
+              const latestEp = getLatestEpisodeNumber(ser);
+              return (
+                <button
+                  key={`bento-s-${ser.id}`}
+                  type="button"
+                  onClick={() => onOpenDetail(ser.id)}
+                  className="surface-card tv-focus h-full rounded-2xl overflow-hidden flex flex-col text-right cursor-pointer group"
+                >
+                  <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#090F15] shrink-0">
+                    <PosterArtwork
+                      src={ser.posterUrl}
+                      alt={ser.title}
+                      theme={ser.posterTheme}
+                      className="absolute inset-0 w-full h-full"
+                      imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                    />
+                    {latestEp > 1 && (
+                      <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded-md bg-[#090F15]/80 border border-white/10 text-[10px] font-bold text-[#DDE3EC] tabular-nums">
+                        ح {toArabicDigits(latestEp)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-2.5 sm:p-3 flex flex-col gap-1 flex-1 justify-between min-w-0">
+                    <span dir="auto" title={ser.title} className="font-title text-xs sm:text-sm font-bold text-ink line-clamp-1">
+                      {compactDisplayTitle(ser.title)}
+                    </span>
+                    <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-muted tabular-nums">
+                      <span className="inline-flex items-center gap-0.5 star-gold font-semibold shrink-0">
+                        <Star className="w-3 h-3 fill-current" aria-hidden="true" />
+                        {formatRatingArabic(ser.rating)}
+                      </span>
+                      <span className="truncate">{toArabicDigits(ser.year)}</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Quadrant 3 (Bottom-Right): البث المباشر (Glowing Cyan Glass Tiles) */}
+        <div className="flex flex-col gap-3.5 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-headline text-xl sm:text-[22px] font-bold text-ink">
+              البث المباشر
+            </h2>
             <button
               type="button"
               onClick={() => onOpenSection('live')}
-              className="tv-focus inline-flex items-center gap-1 text-sm font-bold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
+              className="tv-focus font-label text-sm font-semibold accent-text hover:opacity-80 cursor-pointer rounded-md px-1"
             >
-              <span>كل القنوات</span>
-              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              كل القنوات
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3 sm:gap-4">
-            {liveItems.map((ch, idx) => (
+          <div className="grid grid-cols-3 gap-3 sm:gap-4 items-stretch flex-1">
+            {liveBento.map((ch, idx) => (
               <button
-                key={ch.id}
+                key={`bento-l-${ch.id}`}
                 type="button"
                 onClick={() => onPlayItem(ch)}
-                className="surface-card tv-focus rounded-2xl p-3 flex flex-col items-center justify-center gap-2 text-center cursor-pointer min-h-[112px]"
+                className="glass-live-tile tv-focus h-full rounded-2xl p-3.5 sm:p-5 flex flex-col items-center justify-center gap-2.5 text-center cursor-pointer min-h-[168px]"
               >
                 {ch.posterUrl ? (
-                  <div className="w-20 h-11 rounded-xl bg-[#1c2836] border border-line flex items-center justify-center p-1.5 overflow-hidden">
+                  <div className="w-16 h-12 sm:w-20 sm:h-14 rounded-2xl accent-bg-soft border flex items-center justify-center p-2 overflow-hidden bg-[#090F15]/80">
                     <PosterArtwork
                       src={ch.posterUrl}
                       alt={ch.title}
@@ -201,117 +345,96 @@ export function HomeView({
                     />
                   </div>
                 ) : (
-                  <span className="w-11 h-11 rounded-xl flex items-center justify-center accent-bg-soft border">
+                  <span className="w-12 h-12 rounded-2xl accent-bg-soft border flex items-center justify-center">
                     {idx % 2 === 0 ? (
-                      <Radio className="w-5 h-5" strokeWidth={1.9} aria-hidden="true" />
+                      <Radio className="w-6 h-6" strokeWidth={2} aria-hidden="true" />
                     ) : (
-                      <Tv className="w-5 h-5" strokeWidth={1.9} aria-hidden="true" />
+                      <Tv className="w-6 h-6" strokeWidth={2} aria-hidden="true" />
                     )}
                   </span>
                 )}
-                <div className="flex flex-col items-center gap-0.5 min-w-0 max-w-full">
-                  <span dir="auto" className="font-bold text-xs sm:text-sm text-ink line-clamp-1">
-                    {ch.title}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted">
-                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" aria-hidden="true" />
-                    <span>{ch.countryArabic ? `مباشر · ${ch.countryArabic}` : 'مباشر الآن'}</span>
-                  </span>
-                </div>
+                <span dir="auto" className="font-title text-xs sm:text-sm font-bold text-ink line-clamp-1">
+                  {ch.title}
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-rose-400">
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+                  <span>{ch.countryArabic ? `متصل · ${ch.countryArabic}` : 'متصل الآن'}</span>
+                </span>
               </button>
             ))}
           </div>
-        </section>
-      )}
+        </div>
 
-      {/* Most Watched Row */}
-      {trendingItems.length > 0 && (
-        <section aria-label="الأكثر مشاهدة" className="flex flex-col gap-3 sm:gap-4">
+        {/* Quadrant 4 (Bottom-Left): الأكثر مشاهدة */}
+        <div className="flex flex-col gap-3.5 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Flame className="w-5 h-5 accent-text" strokeWidth={2} aria-hidden="true" />
-              <h2 className="text-lg sm:text-xl font-bold text-ink">الأكثر مشاهدة</h2>
+              <h2 className="font-headline text-xl sm:text-[22px] font-bold text-ink">
+                الأكثر مشاهدة
+              </h2>
             </div>
             <button
               type="button"
               onClick={() => onOpenSection('trending')}
-              className="tv-focus inline-flex items-center gap-1 text-sm font-bold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
+              className="tv-focus font-label text-sm font-semibold accent-text hover:opacity-80 cursor-pointer rounded-md px-1"
             >
-              <span>عرض الكل</span>
-              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              عرض الكل
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
-            {trendingItems.map((entry) => {
-              const saved = progressMap.get(entry.id);
-              const percent = saved
-                ? calculateProgressPercent(saved.currentTimeSec, saved.durationSec)
-                : 0;
-              return (
-                <MediaCard
-                  key={`trend-${entry.id}`}
-                  item={entry}
-                  progressPercent={percent}
-                  isFavoriteUpdated={updatedFavoriteIds.has(entry.id)}
-                  onOpen={onOpenDetail}
-                />
-              );
-            })}
+          <div className="grid grid-cols-3 gap-3 sm:gap-4 items-stretch">
+            {fallbackTrending.map((entry) => (
+              <button
+                key={`bento-t-${entry.id}`}
+                type="button"
+                onClick={() => onOpenDetail(entry.id)}
+                className="surface-card tv-focus h-full rounded-2xl overflow-hidden flex flex-col text-right cursor-pointer group"
+              >
+                <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#090F15] shrink-0">
+                  <PosterArtwork
+                    src={entry.posterUrl}
+                    alt={entry.title}
+                    theme={entry.posterTheme}
+                    className="absolute inset-0 w-full h-full"
+                    imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                  />
+                </div>
+                <div className="p-2.5 sm:p-3 flex flex-col gap-1 flex-1 justify-between min-w-0">
+                  <span dir="auto" title={entry.title} className="font-title text-xs sm:text-sm font-bold text-ink line-clamp-1">
+                    {compactDisplayTitle(entry.title)}
+                  </span>
+                  <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-muted tabular-nums">
+                    <span className="inline-flex items-center gap-0.5 star-gold font-semibold shrink-0">
+                      <Star className="w-3 h-3 fill-current" aria-hidden="true" />
+                      {formatRatingArabic(entry.rating)}
+                    </span>
+                    <span className="truncate">{entry.genre}</span>
+                  </div>
+                </div>
+              </button>
+            ))}
           </div>
-        </section>
-      )}
+        </div>
+      </section>
 
-      {/* Movies Row */}
-      {movieGrid.length > 0 && (
-        <section aria-label="الأفلام" className="flex flex-col gap-3 sm:gap-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-lg sm:text-xl font-bold text-ink">الأفلام</h2>
-            <button
-              type="button"
-              onClick={() => onOpenSection('movies')}
-              className="tv-focus inline-flex items-center gap-1 text-sm font-bold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
-            >
-              <span>كل الأفلام</span>
-              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
-            {movieGrid.map((movie) => {
-              const saved = progressMap.get(movie.id);
-              const percent = saved
-                ? calculateProgressPercent(saved.currentTimeSec, saved.durationSec)
-                : 0;
-              return (
-                <MediaCard
-                  key={`movie-${movie.id}`}
-                  item={movie}
-                  progressPercent={percent}
-                  onOpen={onOpenDetail}
-                />
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* New Episodes Today Showcase Row */}
+      {/* New Episodes Today Row */}
       {newEpisodeSeries.length > 0 && (
-        <section aria-label="حلقات جديدة اليوم" className="flex flex-col gap-3 sm:gap-4">
+        <section aria-label="حلقات جديدة اليوم" className="flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Sparkles className="w-5 h-5 accent-text" strokeWidth={2} aria-hidden="true" />
-              <h2 className="text-lg sm:text-xl font-bold text-ink">حلقات جديدة اليوم</h2>
+              <h2 className="font-headline text-xl font-bold text-ink">حلقات جديدة اليوم</h2>
             </div>
             <button
               type="button"
               onClick={() => onOpenSection('series')}
-              className="tv-focus inline-flex items-center gap-1 text-sm font-bold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
+              className="tv-focus inline-flex items-center gap-1 text-sm font-label font-semibold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
             >
               <span>كل المسلسلات</span>
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
             {newEpisodeSeries.map((ser) => (
               <MediaCard
                 key={`new-${ser.id}`}
@@ -326,22 +449,22 @@ export function HomeView({
 
       {/* Continue Watching Row */}
       {continueItems.length > 0 && (
-        <section aria-label="متابعة المشاهدة" className="flex flex-col gap-3 sm:gap-4">
+        <section aria-label="متابعة المشاهدة" className="flex flex-col gap-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Clock className="w-5 h-5 accent-text" strokeWidth={2} aria-hidden="true" />
-              <h2 className="text-lg sm:text-xl font-bold text-ink">متابعة المشاهدة</h2>
+              <h2 className="font-headline text-xl font-bold text-ink">متابعة المشاهدة</h2>
             </div>
             <button
               type="button"
               onClick={() => onOpenSection('continue')}
-              className="tv-focus inline-flex items-center gap-1 text-sm font-bold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
+              className="tv-focus inline-flex items-center gap-1 text-sm font-label font-semibold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
             >
               <span>عرض الكل</span>
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             {continueItems.map(({ item, entry }) => {
               const saved = progressMap.get(item.id) || entry;
               const percent = calculateProgressPercent(saved.currentTimeSec, saved.durationSec);
@@ -355,7 +478,7 @@ export function HomeView({
                   onClick={() => onOpenDetail(item.id, saved.seasonNumber, saved.episodeId)}
                   className="surface-card tv-focus rounded-2xl overflow-hidden text-right flex flex-col cursor-pointer group"
                 >
-                  <div className="relative aspect-video w-full overflow-hidden">
+                  <div className="relative aspect-video w-full overflow-hidden bg-[#090F15]">
                     <PosterArtwork
                       src={ep?.thumbnail || item.backdropUrl || item.posterUrl}
                       alt={item.title}
@@ -370,8 +493,8 @@ export function HomeView({
                       />
                     </div>
                   </div>
-                  <div className="p-2.5 sm:p-3 flex flex-col gap-0.5 min-w-0">
-                    <span className="text-xs sm:text-sm font-bold text-ink truncate">{item.title}</span>
+                  <div className="p-3 flex flex-col gap-0.5 min-w-0">
+                    <span className="font-title text-sm font-bold text-ink truncate">{item.title}</span>
                     <span className="text-xs text-muted truncate tabular-nums">
                       {item.category === 'series' && epNum
                         ? `الحلقة ${toArabicDigits(epNum)} · ${toArabicDigits(percent)}٪`
@@ -387,28 +510,28 @@ export function HomeView({
 
       {/* Sports Spotlight Row */}
       {sportsItems.length > 0 && (
-        <section aria-label="رياضة وبث مباشر" className="flex flex-col gap-3 sm:gap-4">
+        <section aria-label="رياضة وبث مباشر" className="flex flex-col gap-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Trophy className="w-5 h-5 accent-text" strokeWidth={2} aria-hidden="true" />
-              <h2 className="text-lg sm:text-xl font-bold text-ink">رياضة</h2>
+              <h2 className="font-headline text-xl font-bold text-ink">رياضة</h2>
             </div>
             <button
               type="button"
               onClick={() => onOpenSection('sports')}
-              className="tv-focus inline-flex items-center gap-1 text-sm font-bold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
+              className="tv-focus inline-flex items-center gap-1 text-sm font-label font-semibold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
             >
               <span>كل التغطيات</span>
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {sportsItems.map((sp) => (
               <button
                 key={sp.id}
                 type="button"
                 onClick={() => onOpenDetail(sp.id)}
-                className="surface-card tv-focus relative rounded-2xl overflow-hidden min-h-[156px] flex items-end text-right cursor-pointer group"
+                className="glass-live-tile tv-focus relative rounded-[20px] overflow-hidden min-h-[160px] flex items-end text-right cursor-pointer group"
               >
                 <PosterArtwork
                   src={sp.backdropUrl || sp.posterUrl}
@@ -417,20 +540,24 @@ export function HomeView({
                   className="absolute inset-0 w-full h-full"
                   imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/50 to-transparent" />
-                <div className="relative z-10 p-4 sm:p-5 flex flex-col gap-1 w-full">
-                  <div className="flex items-center gap-2 text-xs text-slate-300">
+                <div className="absolute inset-0 bg-gradient-to-t from-[#090F15]/95 via-[#090F15]/55 to-transparent" />
+                <div className="relative z-10 p-5 flex flex-col gap-1 w-full">
+                  <div className="flex items-center gap-2 text-xs text-[#BCC9CD]">
                     {sp.isLive && (
                       <span className="inline-flex items-center gap-1 text-rose-400 font-bold">
-                        <span className="w-2 h-2 rounded-full bg-rose-500" aria-hidden="true" />
+                        <span className="w-2 h-2 rounded-full bg-rose-400" aria-hidden="true" />
                         <span>مباشر</span>
                       </span>
                     )}
                     {sp.isLive && <span aria-hidden="true">·</span>}
                     <span className="tabular-nums">{sp.durationLabel}</span>
                   </div>
-                  <span className="text-lg sm:text-xl font-bold text-white">{sp.title}</span>
-                  <span className="text-xs sm:text-sm text-slate-300 line-clamp-1">{sp.description}</span>
+                  <span className="font-headline text-lg sm:text-xl font-bold text-[#DDE3EC]">
+                    {sp.title}
+                  </span>
+                  <span className="text-xs sm:text-sm text-[#BCC9CD] line-clamp-1">
+                    {sp.description}
+                  </span>
                 </div>
               </button>
             ))}
@@ -440,10 +567,10 @@ export function HomeView({
 
       {/* Unified All Series Showcase Grid */}
       {previewSeries.length > 0 && (
-        <section aria-label="المسلسلات" className="flex flex-col gap-3 sm:gap-4 pb-6">
+        <section aria-label="المكتبة الكاملة" className="flex flex-col gap-4 pb-6">
           <div className="flex items-center justify-between gap-2">
             <div className="flex flex-col">
-              <h2 className="text-lg sm:text-xl font-bold text-ink">المسلسلات</h2>
+              <h2 className="font-headline text-xl font-bold text-ink">جميع المسلسلات</h2>
               <span className="text-xs text-muted tabular-nums">
                 {toArabicDigits(allSeries.length)} مسلسل متاح للمشاهدة الكاملة
               </span>
@@ -451,13 +578,13 @@ export function HomeView({
             <button
               type="button"
               onClick={() => onOpenSection('series')}
-              className="tv-focus inline-flex items-center gap-1 text-sm font-bold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
+              className="tv-focus inline-flex items-center gap-1 text-sm font-label font-semibold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
             >
               <span>عرض الكل</span>
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
             {previewSeries.map((ser) => {
               const saved = progressMap.get(ser.id);
               const percent = saved
@@ -479,9 +606,10 @@ export function HomeView({
               <button
                 type="button"
                 onClick={() => onOpenSection('series')}
-                className="tv-focus px-7 py-2.5 rounded-full surface-panel hover:border-[var(--accent)] text-sm font-bold text-ink cursor-pointer tabular-nums"
+                className="tv-focus px-7 py-2.5 rounded-full surface-panel hover:border-[var(--accent)] text-sm font-label font-bold text-ink cursor-pointer tabular-nums inline-flex items-center gap-2"
               >
-                تصفح جميع المسلسلات ({toArabicDigits(allSeries.length)})
+                <Play className="w-4 h-4 accent-text" aria-hidden="true" />
+                <span>تصفح جميع المسلسلات ({toArabicDigits(allSeries.length)})</span>
               </button>
             </div>
           )}

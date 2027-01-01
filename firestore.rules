@@ -17,12 +17,31 @@ service cloud.firestore {
         && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
+    function isVerifiedAccount() {
+      return isAuthenticatedAccount()
+        && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email_verified == true
+          && request.auth.token.email == 'ywsfkrt300@gmail.com'
+        )
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidReleaseDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function incoming() {
@@ -166,9 +185,174 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAppRelease(data) {
+      return data.keys().hasAll([
+          'id',
+          'version',
+          'isMandatory',
+          'downloadUrl',
+          'notes',
+          'isActive',
+          'publishedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'version',
+          'isMandatory',
+          'downloadUrl',
+          'notes',
+          'isActive',
+          'publishedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidReleaseDocId(data.id)
+        && data.version is string
+        && data.version.size() >= 2
+        && data.version.size() <= 32
+        && data.version.matches('^v?[0-9]+(\\.[0-9]+){1,3}(-[a-zA-Z0-9.-]+)?$')
+        && data.isMandatory is bool
+        && data.downloadUrl is string
+        && data.downloadUrl.size() >= 8
+        && data.downloadUrl.size() <= 600
+        && data.downloadUrl.matches('^https?://.*')
+        && data.notes is string
+        && data.notes.size() >= 1
+        && data.notes.size() <= 1500
+        && data.isActive is bool
+        && data.publishedBy is string
+        && data.publishedBy.size() >= 1
+        && data.publishedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'message',
+          'level',
+          'isActive',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'message',
+          'level',
+          'isActive',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidReleaseDocId(data.id)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.message is string
+        && data.message.size() >= 1
+        && data.message.size() <= 600
+        && data.level in ['info', 'warning', 'update']
+        && data.isActive is bool
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Read-only admin roster managed outside client SDKs
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Publicly readable app release metadata; admin-only writes
+    match /appReleases/{releaseId} {
+      allow get: if isValidReleaseDocId(releaseId);
+      allow list: if resource.data.isActive == true || isAdmin();
+
+      allow create: if isVerifiedAccount()
+        && isAdmin()
+        && isValidReleaseDocId(releaseId)
+        && isValidAppRelease(incoming())
+        && incoming().id == releaseId
+        && incoming().publishedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedAccount()
+        && isAdmin()
+        && isValidReleaseDocId(releaseId)
+        && isValidAppRelease(incoming())
+        && incoming().id == existing().id
+        && incoming().publishedBy == existing().publishedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'version',
+            'isMandatory',
+            'downloadUrl',
+            'notes',
+            'isActive',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedAccount()
+        && isAdmin()
+        && isValidReleaseDocId(releaseId);
+    }
+
+    // Publicly readable global announcements; admin-only writes
+    match /announcements/{announcementId} {
+      allow get: if isValidReleaseDocId(announcementId);
+      allow list: if resource.data.isActive == true || isAdmin();
+
+      allow create: if isVerifiedAccount()
+        && isAdmin()
+        && isValidReleaseDocId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().id == announcementId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedAccount()
+        && isAdmin()
+        && isValidReleaseDocId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'message',
+            'level',
+            'isActive',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedAccount()
+        && isAdmin()
+        && isValidReleaseDocId(announcementId);
+    }
+
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
 
       allow create: if isAuthenticatedAccount()
         && isOwner(userId)
@@ -195,7 +379,7 @@ service cloud.firestore {
       match /favorites/{itemId} {
         allow get: if isOwner(userId)
           && isValidId(itemId)
-          && existing().userId == request.auth.uid;
+          && (resource == null || existing().userId == request.auth.uid);
 
         allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;
@@ -229,7 +413,7 @@ service cloud.firestore {
       match /watchProgress/{itemId} {
         allow get: if isOwner(userId)
           && isValidId(itemId)
-          && existing().userId == request.auth.uid;
+          && (resource == null || existing().userId == request.auth.uid);
 
         allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;

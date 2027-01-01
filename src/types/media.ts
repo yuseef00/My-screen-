@@ -12,7 +12,8 @@ export type ScreenId =
   | { type: 'home' }
   | { type: 'section'; section: Exclude<SectionId, 'home'> }
   | { type: 'detail'; itemId: string; seasonNumber?: number; episodeId?: string }
-  | { type: 'settings' };
+  | { type: 'settings' }
+  | { type: 'admin' };
 
 export type ThemeModeId = 'night' | 'day';
 

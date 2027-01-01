@@ -46,7 +46,7 @@ jobs:
 
       - name: Build web bundle for Android TV
         env:
-          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || 'https://shsti-tv.vercel.app' }}
         run: npm run build:android
 
       - name: Install Capacitor Android tooling
@@ -94,7 +94,7 @@ jobs:
 
       - name: Build web bundle for LG webOS
         env:
-          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || '' }}
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || vars.VITE_API_BASE_URL || 'https://shsti-tv.vercel.app' }}
         run: npm run build:webos
 
       - name: Prepare webOS app directory

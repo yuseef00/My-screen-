@@ -71,7 +71,12 @@ let manifest = fs.readFileSync(manifestPath, 'utf8');
 if (!manifest.includes('android.permission.ACCESS_NETWORK_STATE')) {
   manifest = manifest.replace(
     '<uses-permission android:name="android.permission.INTERNET" />',
-    '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'
+    '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />'
+  );
+} else if (!manifest.includes('android.permission.WAKE_LOCK')) {
+  manifest = manifest.replace(
+    '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />'
   );
 }
 
@@ -85,12 +90,17 @@ if (!manifest.includes('android.software.leanback')) {
 if (!manifest.includes('android:banner=')) {
   manifest = manifest.replace(
     '<application',
-    '<application\n        android:banner="@drawable/tv_banner"\n        android:usesCleartextTraffic="true"'
+    '<application\n        android:banner="@drawable/tv_banner"\n        android:usesCleartextTraffic="true"\n        android:hardwareAccelerated="true"'
   );
 } else if (!manifest.includes('android:usesCleartextTraffic=')) {
   manifest = manifest.replace(
     '<application',
-    '<application\n        android:usesCleartextTraffic="true"'
+    '<application\n        android:usesCleartextTraffic="true"\n        android:hardwareAccelerated="true"'
+  );
+} else if (!manifest.includes('android:hardwareAccelerated=')) {
+  manifest = manifest.replace(
+    '<application',
+    '<application\n        android:hardwareAccelerated="true"'
   );
 }
 
@@ -121,30 +131,60 @@ const javaRoot = path.join(appMainDir, 'java');
 const mainActivityPath = fs.existsSync(javaRoot) ? findMainActivity(javaRoot) : null;
 if (mainActivityPath) {
   let javaCode = fs.readFileSync(mainActivityPath, 'utf8');
-  if (!javaCode.includes('setMediaPlaybackRequiresUserGesture')) {
+  if (!javaCode.includes('FLAG_KEEP_SCREEN_ON')) {
     if (!javaCode.includes('import android.os.Bundle;')) {
       javaCode = javaCode.replace(
         'import com.getcapacitor.BridgeActivity;',
-        'import android.os.Bundle;\nimport android.webkit.WebSettings;\nimport android.webkit.WebView;\nimport com.getcapacitor.BridgeActivity;'
+        `import android.os.Bundle;
+import android.view.WindowManager;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
+import com.getcapacitor.BridgeActivity;`
       );
     }
-    javaCode = javaCode.replace(
-      'public class MainActivity extends BridgeActivity {}',
-      `public class MainActivity extends BridgeActivity {
+    const patchedClass = `public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
             WebSettings settings = webView.getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            settings.setDomStorageEnabled(true);
+            settings.setDatabaseEnabled(true);
+            settings.setJavaScriptCanOpenWindowsAutomatically(false);
             webView.setFocusable(true);
             webView.setFocusableInTouchMode(true);
+            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    webView.evaluateJavascript(
+                        "(function(){var p=document.querySelector('[data-player-dialog=true]');var evt=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});var handled=!window.dispatchEvent(evt);return Boolean(p||handled);})()",
+                        result -> {
+                            if (!"true".equals(result)) {
+                                if (webView.canGoBack()) {
+                                    webView.goBack();
+                                } else {
+                                    setEnabled(false);
+                                    getOnBackPressedDispatcher().onBackPressed();
+                                    setEnabled(true);
+                                }
+                            }
+                        }
+                    );
+                }
+            });
         }
     }
-}`
-    );
+}`;
+    if (javaCode.includes('public class MainActivity extends BridgeActivity {}')) {
+      javaCode = javaCode.replace('public class MainActivity extends BridgeActivity {}', patchedClass);
+    } else {
+      javaCode = javaCode.replace(/public class MainActivity extends BridgeActivity \{[\s\S]*\}/, patchedClass);
+    }
     fs.writeFileSync(mainActivityPath, javaCode, 'utf8');
   }
 }

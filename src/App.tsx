@@ -3,14 +3,22 @@ import { onAuthStateChanged, updateProfile, type User as FirebaseUser } from 'fi
 import { auth } from './firebase';
 import { TopBar } from './components/TopBar';
 import { SideRailDock } from './components/SideRailDock';
+import { SplashScreen } from './components/SplashScreen';
 import { HomeView } from './components/HomeView';
 import { SectionView } from './components/SectionView';
 import { DetailView } from './components/DetailView';
 import { SettingsView } from './components/SettingsView';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
+import { AdminDashboardView } from './components/AdminDashboardView';
+import { AppUpdateModal } from './components/AppUpdateModal';
 import { OfflineIndicator } from './components/PWAInstallControls';
 import { INITIAL_WATCH_PROGRESS, MOCK_CATALOG } from './data/mockCatalog';
 import { loadCatalog } from './services/catalogService';
+import {
+  checkUserIsAdmin,
+  fetchActiveAnnouncements,
+  fetchActiveAppRelease,
+} from './services/adminService';
 import {
   addFavoriteInFirestore,
   ensureUserProfile,
@@ -40,6 +48,12 @@ import {
   toArabicDigits,
 } from './utils/catalogLogic';
 import { getWrappedChannelIndex } from './utils/tvPlatform';
+import {
+  APP_CURRENT_VERSION,
+  shouldShowUpdateModal,
+  type AnnouncementRecord,
+  type AppReleaseRecord,
+} from './utils/appUpdates';
 import { usePersistedState } from './hooks/usePersistedState';
 import { useArrowNavigation } from './hooks/useArrowNavigation';
 import type {
@@ -85,6 +99,14 @@ export default function App() {
   const [cloudFavorites, setCloudFavorites] = useState<string[]>([]);
   const [cloudSeenEpisodes, setCloudSeenEpisodes] = useState<Record<string, number>>({});
   const [cloudWatchProgress, setCloudWatchProgress] = useState<WatchProgressEntry[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [activeRelease, setActiveRelease] = useState<AppReleaseRecord | null>(null);
+  const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
+  const [previewRelease, setPreviewRelease] = useState<AppReleaseRecord | null>(null);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = usePersistedState<string | null>(
+    'shashty-dismissed-update-v1',
+    null
+  );
 
   const favorites = authUser ? cloudFavorites : localFavorites;
   const seenEpisodes = authUser ? cloudSeenEpisodes : localSeenEpisodes;
@@ -104,6 +126,32 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [playerTarget, setPlayerTarget] = useState<PlayerTarget | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [showSplash, setShowSplash] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem('shashty_splash_seen') !== '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const dismissSplash = useCallback(() => {
+    setShowSplash(false);
+    try {
+      window.sessionStorage.setItem('shashty_splash_seen', '1');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showSplash) return;
+    if (!isSyncing && catalog.length > 0) {
+      const t = window.setTimeout(dismissSplash, 900);
+      return () => window.clearTimeout(t);
+    }
+    const safety = window.setTimeout(dismissSplash, 4500);
+    return () => window.clearTimeout(safety);
+  }, [showSplash, isSyncing, catalog.length, dismissSplash]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -127,6 +175,36 @@ export default function App() {
       setAuthReady(true);
     });
     return unsub;
+  }, []);
+
+  // Verify admin authorization for the signed-in account
+  useEffect(() => {
+    if (!authReady || !authUser) {
+      setIsAdmin(false);
+      return;
+    }
+    let cancelled = false;
+    void checkUserIsAdmin(authUser).then((ok) => {
+      if (!cancelled) setIsAdmin(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authUser]);
+
+  // Check active app update & global announcements once on startup
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([fetchActiveAppRelease(), fetchActiveAnnouncements()]).then(
+      ([rel, anns]) => {
+        if (cancelled) return;
+        setActiveRelease(rel);
+        setAnnouncements(anns);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Subscribe to signed-in user's Firestore profile, favorites, and watch progress
@@ -698,42 +776,101 @@ export default function App() {
       ? catalog.find((i) => i.id === screen.itemId) || catalog[0] || MOCK_CATALOG[0]
       : null;
 
+  const showLiveUpdateModal = shouldShowUpdateModal(
+    activeRelease,
+    APP_CURRENT_VERSION,
+    dismissedUpdateVersion
+  );
+  const modalRelease = previewRelease || (showLiveUpdateModal ? activeRelease : null);
+  const heroBackdrop = catalog.find((i) => i.backdropUrl || i.posterUrl)?.backdropUrl || catalog.find((i) => i.posterUrl)?.posterUrl;
+
+  if (screen.type === 'admin') {
+    return (
+      <div className="min-h-screen bg-[#090F15] text-[#DDE3EC]">
+        <AdminDashboardView
+          authUser={authUser}
+          isAdmin={isAdmin}
+          catalog={catalog}
+          isSyncing={isSyncing}
+          onSyncSources={() => void syncSources(true)}
+          onPreviewUpdate={(rel) => setPreviewRelease(rel)}
+          onOpenSection={(section) => handleNavigateSection(section)}
+          onExitToApp={handleNavigateHome}
+          onAnnouncementsChanged={setAnnouncements}
+          onActiveReleaseChanged={setActiveRelease}
+          onToast={showToast}
+        />
+
+        {previewRelease && (
+          <AppUpdateModal
+            release={previewRelease}
+            backdropUrl={heroBackdrop}
+            previewMode
+            onDismiss={() => setPreviewRelease(null)}
+          />
+        )}
+
+        {toastMsg && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full surface-panel text-sm font-bold text-ink whitespace-nowrap shadow-2xl"
+          >
+            {toastMsg}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="tv-ambient-bg tv-safe-frame min-h-screen flex flex-col overflow-x-hidden">
-      <TopBar
+    <div className="tv-ambient-bg tv-safe-frame min-h-screen flex overflow-x-clip">
+      {/* Right-Hand Frosted-Glass TV Navigation Rail (RTL Start) */}
+      <SideRailDock
         screen={screen}
-        userName={settings.userName}
-        authUser={authUser}
-        catalog={catalog}
-        searchOpen={searchOpen}
-        searchQuery={searchQuery}
-        favoriteUpdates={favoriteUpdates}
+        isAdmin={isAdmin}
         onNavigateHome={handleNavigateHome}
         onNavigateSection={handleNavigateSection}
         onNavigateSettings={() => navigate({ type: 'settings' })}
-        onOpenDetail={(id) => {
-          const hit = catalog.find((i) => i.id === id);
-          if (hit?.category === 'live') {
-            handlePlayItemDirect(hit);
-          } else {
-            handleOpenDetail(id);
-          }
-        }}
-        onMarkAllUpdatesRead={markAllUpdatesRead}
-        onToggleSearch={() => setSearchOpen((o) => !o)}
-        onSearchChange={(q) => {
-          setSearchQuery(q);
-          if (q.trim() && !(screen.type === 'section' && screen.section === 'search')) {
-            navigate({ type: 'section', section: 'search' });
-          }
-        }}
-        onSearchSubmit={() => {
-          navigate({ type: 'section', section: 'search' });
-        }}
+        onNavigateAdmin={() => navigate({ type: 'admin' })}
       />
 
-      <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-5 lg:px-8 py-4 sm:py-5 lg:py-6 flex gap-4 lg:gap-6 items-start">
-        <div className="flex-1 min-w-0">
+      {/* Main TV Stage */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <TopBar
+          screen={screen}
+          userName={settings.userName}
+          authUser={authUser}
+          catalog={catalog}
+          searchOpen={searchOpen}
+          searchQuery={searchQuery}
+          favoriteUpdates={favoriteUpdates}
+          announcements={announcements}
+          onNavigateHome={handleNavigateHome}
+          onNavigateSection={handleNavigateSection}
+          onNavigateSettings={() => navigate({ type: 'settings' })}
+          onOpenDetail={(id) => {
+            const hit = catalog.find((i) => i.id === id);
+            if (hit?.category === 'live') {
+              handlePlayItemDirect(hit);
+            } else {
+              handleOpenDetail(id);
+            }
+          }}
+          onMarkAllUpdatesRead={markAllUpdatesRead}
+          onToggleSearch={() => setSearchOpen((o) => !o)}
+          onSearchChange={(q) => {
+            setSearchQuery(q);
+            if (q.trim() && !(screen.type === 'section' && screen.section === 'search')) {
+              navigate({ type: 'section', section: 'search' });
+            }
+          }}
+          onSearchSubmit={() => {
+            navigate({ type: 'section', section: 'search' });
+          }}
+        />
+
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 min-w-0">
           {screen.type === 'home' && (
             <HomeView
               items={catalog}
@@ -799,17 +936,16 @@ export default function App() {
               onSyncSources={() => void syncSources(true)}
               onBack={goBack}
               onLogoutConfirmed={handleLogoutConfirmed}
+              isAdmin={isAdmin}
+              onOpenAdmin={() => navigate({ type: 'admin' })}
             />
           )}
-        </div>
+        </main>
+      </div>
 
-        <SideRailDock
-          screen={screen}
-          onNavigateHome={handleNavigateHome}
-          onNavigateSection={handleNavigateSection}
-          onNavigateSettings={() => navigate({ type: 'settings' })}
-        />
-      </main>
+      {showSplash && (
+        <SplashScreen ready={!isSyncing && catalog.length > 0} onEnter={dismissSplash} />
+      )}
 
       {playerTarget && (
         <VideoPlayerModal
@@ -823,6 +959,21 @@ export default function App() {
           onClose={() => {
             lastCloudProgressSyncRef.current = 0;
             setPlayerTarget(null);
+          }}
+        />
+      )}
+
+      {modalRelease && !showSplash && (
+        <AppUpdateModal
+          release={modalRelease}
+          backdropUrl={heroBackdrop}
+          previewMode={Boolean(previewRelease)}
+          onDismiss={() => {
+            if (previewRelease) {
+              setPreviewRelease(null);
+            } else if (activeRelease) {
+              setDismissedUpdateVersion(activeRelease.version);
+            }
           }}
         />
       )}

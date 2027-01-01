@@ -25,7 +25,15 @@ import {
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallControls';
 import { THEME_MODES } from '../utils/theme';
+import { APP_CURRENT_VERSION } from '../utils/appUpdates';
 import { toArabicDigits } from '../utils/catalogLogic';
+import {
+  getEffectiveApiOrigin,
+  hasCustomApiOrigin,
+  isPackagedAppRuntime,
+  normalizeBaseOrigin,
+  setSavedApiBaseUrl,
+} from '../utils/apiConfig';
 import { detectTvPlatform, getPlatformLabelArabic, normalizeRemoteAction } from '../utils/tvPlatform';
 import type {
   AppSettings,
@@ -59,6 +67,8 @@ interface SettingsViewProps {
   onSyncSources: () => void;
   onBack: () => void;
   onLogoutConfirmed: () => Promise<void>;
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
 }
 
 export function SettingsView({
@@ -80,6 +90,8 @@ export function SettingsView({
   onSyncSources,
   onBack,
   onLogoutConfirmed,
+  isAdmin = false,
+  onOpenAdmin,
 }: SettingsViewProps) {
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(settings.userName);
@@ -90,6 +102,11 @@ export function SettingsView({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [resetSentNotice, setResetSentNotice] = useState<string | null>(null);
+  const isPackagedApp = isPackagedAppRuntime();
+  const [serverUrlDraft, setServerUrlDraft] = useState(() =>
+    isPackagedApp && hasCustomApiOrigin() ? getEffectiveApiOrigin() : ''
+  );
+  const [serverUrlNotice, setServerUrlNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setNameDraft(settings.userName);
@@ -124,17 +141,23 @@ export function SettingsView({
   return (
     <div className="max-w-4xl w-full mx-auto flex flex-col gap-6 pb-10">
       {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-ink">الحساب والإعدادات</h1>
-          <p className="text-sm text-muted mt-1">
-            إدارة حسابك الشخصي، ومزامنة المشاهدة، وتبديل المظهر الليلي والنهاري
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-ink">إعدادات الحساب</h1>
+          <span
+            className={`px-3 py-1 rounded-full text-xs font-label font-semibold border ${
+              authUser
+                ? 'accent-bg-soft'
+                : 'surface-elevated text-muted'
+            }`}
+          >
+            {authUser ? 'حساب نشط' : 'وضع الزائر'}
+          </span>
         </div>
         <button
           type="button"
           onClick={onBack}
-          className="tv-focus inline-flex items-center gap-2 px-4 py-2 rounded-full surface-panel text-sm font-semibold text-ink hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
+          className="tv-focus inline-flex items-center gap-2 px-4 py-2 rounded-full surface-panel text-sm font-label font-semibold text-ink hover:border-[var(--accent)] cursor-pointer whitespace-nowrap"
         >
           <ArrowRight className="w-4 h-4" strokeWidth={1.9} aria-hidden="true" />
           <span>العودة</span>
@@ -142,7 +165,7 @@ export function SettingsView({
       </div>
 
       {/* Account Hero Card */}
-      <section aria-label="حساب المستخدم" className="surface-panel rounded-2xl p-5 sm:p-6 flex flex-col gap-5">
+      <section aria-label="حساب المستخدم" className="surface-panel rounded-[28px] p-5 sm:p-7 flex flex-col gap-5 shadow-2xl">
         {!authReady ? (
           <div className="flex items-center gap-3 py-4 text-muted">
             <Loader2 className="w-5 h-5 animate-spin accent-text" aria-hidden="true" />
@@ -565,7 +588,7 @@ export function SettingsView({
       </section>
 
       {/* Appearance & Theme Settings */}
-      <section aria-label="المظهر العام" className="surface-panel rounded-2xl p-5 sm:p-6 flex flex-col gap-4">
+      <section aria-label="المظهر العام" className="surface-panel rounded-[28px] p-5 sm:p-7 flex flex-col gap-4">
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -705,7 +728,7 @@ export function SettingsView({
       </section>
 
       {/* General & Library Settings */}
-      <section aria-label="التفضيلات والمكتبة" className="surface-panel rounded-2xl p-5 sm:p-6 flex flex-col gap-3">
+      <section aria-label="التفضيلات والمكتبة" className="surface-panel rounded-[28px] p-5 sm:p-7 flex flex-col gap-3">
         {/* Parental Control */}
         <div className="flex items-center justify-between gap-4 px-4 py-3.5 rounded-xl surface-elevated">
           <div className="flex items-center gap-3">
@@ -763,6 +786,77 @@ export function SettingsView({
             />
             <span>{isSyncing ? 'جارٍ التحديث...' : 'تحديث القائمة'}</span>
           </button>
+        </div>
+
+        {/* Packaged APK / webOS Server URL Override */}
+        {isPackagedApp && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const normalized = normalizeBaseOrigin(serverUrlDraft);
+              if (!normalized) {
+                setServerUrlNotice('يرجى إدخال رابط صحيح يبدأ بـ https://');
+                return;
+              }
+              setSavedApiBaseUrl(normalized);
+              setServerUrlDraft(normalized);
+              setServerUrlNotice('تم حفظ رابط الخادم وتحديث المكتبة.');
+              onSyncSources();
+            }}
+            className="flex flex-col gap-2.5 px-4 py-3.5 rounded-xl surface-elevated"
+          >
+            <div className="flex flex-col">
+              <label htmlFor="packaged-server-url" className="text-sm font-bold text-ink">
+                رابط خادم شاشتي (Vercel)
+              </label>
+              <span className="text-xs text-muted">
+                أدخل رابط موقعك المنشور على Vercel لتعمل المسلسلات والحلقات والأفلام داخل التطبيق.
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                id="packaged-server-url"
+                type="url"
+                dir="ltr"
+                value={serverUrlDraft}
+                onChange={(e) => {
+                  setServerUrlDraft(e.target.value);
+                  if (serverUrlNotice) setServerUrlNotice(null);
+                }}
+                placeholder="https://your-shashty-app.vercel.app"
+                className="tv-focus flex-1 px-3.5 py-2 rounded-xl bg-black/20 border border-line text-sm font-semibold text-ink placeholder:text-muted text-left"
+              />
+              <button
+                type="submit"
+                className="tv-focus px-5 py-2 rounded-full text-xs font-bold accent-bg cursor-pointer whitespace-nowrap"
+              >
+                حفظ وتحديث
+              </button>
+            </div>
+            {serverUrlNotice && (
+              <span className="text-xs font-semibold accent-text">{serverUrlNotice}</span>
+            )}
+          </form>
+        )}
+
+        {/* App Version & Admin Entry */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 rounded-xl surface-elevated">
+          <div className="flex flex-col">
+            <span className="text-base font-bold text-ink">إصدار التطبيق</span>
+            <span className="text-xs text-muted tabular-nums" dir="ltr">
+              {APP_CURRENT_VERSION}
+            </span>
+          </div>
+          {isAdmin && onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="tv-focus inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#06B6D4]/20 border border-[#4CD7F6]/45 text-[#4CD7F6] hover:bg-[#06B6D4]/30 text-xs font-label font-bold cursor-pointer whitespace-nowrap"
+            >
+              <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+              <span>لوحة تحكم الإدارة</span>
+            </button>
+          )}
         </div>
 
         {/* Sign Out (shown when signed in) */}

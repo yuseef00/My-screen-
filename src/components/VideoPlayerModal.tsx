@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
+  ArrowRight,
   ChevronLeft,
   ChevronRight,
   Gauge,
   Loader2,
+  Lock,
+  LockOpen,
   Maximize2,
   Minimize2,
   Pause,
@@ -12,28 +15,27 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
+  SkipBack,
+  SkipForward,
   Tv,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import { PosterArtwork } from './PosterArtwork';
 import { resolveLiveChannelServers, resolvePlayerServers } from '../services/catalogService';
-import { computeNextFocusIndex, type ArrowDirection } from '../utils/catalogLogic';
 import {
   clampNumber,
+  computeNextFocusIndex,
   formatDurationArabic,
   sanitizeMediaUrl,
   shouldResumeFromTime,
   toArabicDigits,
+  type ArrowDirection,
 } from '../utils/catalogLogic';
-import { resolveApiUrl } from '../utils/apiConfig';
+import { isPackagedAppRuntime, resolveApiUrl } from '../utils/apiConfig';
 import { normalizeRemoteAction } from '../utils/tvPlatform';
-import type {
-  Episode,
-  PlaybackServer,
-  PlayerTarget,
-} from '../types/media';
+import type { Episode, PlaybackServer, PlayerTarget } from '../types/media';
 
 interface VideoPlayerModalProps {
   target: PlayerTarget;
@@ -43,7 +45,14 @@ interface VideoPlayerModalProps {
   onClose: () => void;
 }
 
+interface QualityOption {
+  index: number; // -1 = auto
+  label: string;
+  height: number;
+}
+
 const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2];
+const AUTO_HIDE_DELAY_MS = 3500;
 
 function isSafePlayerUrl(raw: string): string | null {
   if (raw.startsWith('/api/hls-proxy?t=')) return resolveApiUrl(raw);
@@ -65,6 +74,9 @@ export function VideoPlayerModal({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const didSeekInitialRef = useRef<string | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const lockHintTimerRef = useRef<number | null>(null);
+  const lastWakeByMoveRef = useRef<number>(0);
   const latestProgressRef = useRef<{ time: number; duration: number }>({
     time: target.initialTimeSec ?? 0,
     duration: Math.max(60, target.episode.durationSec || 2520),
@@ -78,21 +90,31 @@ export function VideoPlayerModal({
   const [currentTime, setCurrentTime] = useState(() =>
     clampNumber(target.initialTimeSec ?? 0, 0, fallbackDuration - 1)
   );
+  const [bufferedPercent, setBufferedPercent] = useState(0);
   const [realDuration, setRealDuration] = useState<number>(fallbackDuration);
   const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(90);
+  const [volume, setVolume] = useState(85);
   const [speed, setSpeed] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [unlockHintVisible, setUnlockHintVisible] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
+  const [tuneMenuOpen, setTuneMenuOpen] = useState(false);
   const [videoBuffering, setVideoBuffering] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [resumeBannerSec, setResumeBannerSec] = useState<number | null>(null);
+
+  const [qualityOptions, setQualityOptions] = useState<QualityOption[]>([]);
+  const [activeQualityIdx, setActiveQualityIdx] = useState<number>(-1);
 
   const [loadingServers, setLoadingServers] = useState(Boolean(liveChannelId || streamTargetUrl));
   const [servers, setServers] = useState<PlaybackServer[]>([]);
   const [activeServerIdx, setActiveServerIdx] = useState<number>(0);
   const [serverError, setServerError] = useState<string | null>(null);
+
+  const anyMenuOpen = speedMenuOpen || qualityMenuOpen || tuneMenuOpen;
 
   const pipSupported =
     typeof document !== 'undefined' &&
@@ -110,22 +132,111 @@ export function VideoPlayerModal({
       ? seasonEpisodes[currentEpIndex + 1]
       : null;
 
-  const hideTimerRef = useRef<number | null>(null);
-  const wakeControls = useCallback(() => {
-    setControlsVisible(true);
-    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+  const activeServer = useMemo(() => {
+    const chosen = servers[activeServerIdx] || servers[0];
+    if (!chosen) return null;
+    const safeUrl = isSafePlayerUrl(chosen.embedUrl);
+    if (!safeUrl) return null;
+    return { ...chosen, embedUrl: safeUrl };
+  }, [servers, activeServerIdx]);
+
+  const isNativeVideo = activeServer?.type === 'hls' || activeServer?.type === 'mp4';
+  const isIframeFallback = activeServer?.type === 'iframe';
+
+  const closeAllMenus = useCallback(() => {
+    setSpeedMenuOpen(false);
+    setQualityMenuOpen(false);
+    setTuneMenuOpen(false);
+  }, []);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoHide = useCallback(() => {
+    clearHideTimer();
+    if (!isPlaying || anyMenuOpen || loadingServers || videoBuffering || isIframeFallback) {
+      return;
+    }
     hideTimerRef.current = window.setTimeout(() => {
-      if (isPlaying && !speedMenuOpen) {
-        setControlsVisible(false);
+      setControlsVisible(false);
+    }, AUTO_HIDE_DELAY_MS);
+  }, [anyMenuOpen, clearHideTimer, isIframeFallback, isPlaying, loadingServers, videoBuffering]);
+
+  const wakeControls = useCallback((fromMove = false) => {
+    if (isLocked) {
+      setUnlockHintVisible(true);
+      if (lockHintTimerRef.current) window.clearTimeout(lockHintTimerRef.current);
+      lockHintTimerRef.current = window.setTimeout(() => setUnlockHintVisible(false), AUTO_HIDE_DELAY_MS);
+      return;
+    }
+    if (fromMove && !controlsVisible) {
+      lastWakeByMoveRef.current = Date.now();
+    }
+    setControlsVisible(true);
+    scheduleAutoHide();
+  }, [controlsVisible, isLocked, scheduleAutoHide]);
+
+  const handleStageTap = useCallback(() => {
+    if (isLocked) {
+      setUnlockHintVisible((prev) => !prev);
+      if (lockHintTimerRef.current) window.clearTimeout(lockHintTimerRef.current);
+      lockHintTimerRef.current = window.setTimeout(() => setUnlockHintVisible(false), AUTO_HIDE_DELAY_MS);
+      return;
+    }
+    if (anyMenuOpen) {
+      closeAllMenus();
+      scheduleAutoHide();
+      return;
+    }
+    if (isPlaying && controlsVisible && !loadingServers && !videoBuffering) {
+      if (Date.now() - lastWakeByMoveRef.current < 350) {
+        scheduleAutoHide();
+        return;
       }
-    }, 4500);
-  }, [isPlaying, speedMenuOpen]);
+      clearHideTimer();
+      setControlsVisible(false);
+      return;
+    }
+    setControlsVisible(true);
+    scheduleAutoHide();
+  }, [
+    anyMenuOpen,
+    clearHideTimer,
+    closeAllMenus,
+    controlsVisible,
+    isLocked,
+    isPlaying,
+    loadingServers,
+    scheduleAutoHide,
+    videoBuffering,
+  ]);
+
+  // Automatically hide controls whenever playback is active, and show them when paused/loading
+  useEffect(() => {
+    if (isLocked) {
+      setControlsVisible(false);
+      clearHideTimer();
+      return;
+    }
+    if (!isPlaying || anyMenuOpen || loadingServers || videoBuffering || isIframeFallback) {
+      clearHideTimer();
+      setControlsVisible(true);
+      return;
+    }
+    scheduleAutoHide();
+    return clearHideTimer;
+  }, [anyMenuOpen, clearHideTimer, isIframeFallback, isLocked, isPlaying, loadingServers, scheduleAutoHide, videoBuffering]);
 
   useEffect(() => {
     return () => {
-      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      clearHideTimer();
+      if (lockHintTimerRef.current) window.clearTimeout(lockHintTimerRef.current);
     };
-  }, []);
+  }, [clearHideTimer]);
 
   // Auto-focus primary player control when player opens so TV D-pad works right away
   useEffect(() => {
@@ -133,9 +244,9 @@ export function VideoPlayerModal({
       const root = containerRef.current;
       if (!root) return;
       const playBtn = root.querySelector<HTMLElement>('[data-player-primary="true"]');
-      const closeBtn = root.querySelector<HTMLElement>('[aria-label="إغلاق المشغل"]');
-      (playBtn || closeBtn)?.focus();
-    }, 80);
+      const backBtn = root.querySelector<HTMLElement>('[aria-label="العودة إلى تفاصيل الحلقة"]');
+      (playBtn || backBtn)?.focus();
+    }, 90);
     return () => window.clearTimeout(timer);
   }, [target.episode.id, loadingServers]);
 
@@ -143,9 +254,13 @@ export function VideoPlayerModal({
   useEffect(() => {
     didSeekInitialRef.current = null;
     setResumeBannerSec(null);
+    setBufferedPercent(0);
+    setQualityOptions([]);
+    setActiveQualityIdx(-1);
     setCurrentTime(clampNumber(target.initialTimeSec ?? 0, 0, fallbackDuration - 1));
     setRealDuration(fallbackDuration);
     setActiveServerIdx(0);
+    closeAllMenus();
 
     if (!liveChannelId && !streamTargetUrl) {
       setLoadingServers(false);
@@ -181,20 +296,9 @@ export function VideoPlayerModal({
     return () => {
       cancelled = true;
     };
-  }, [liveChannelId, streamTargetUrl, target.episode.id, target.initialTimeSec, fallbackDuration]);
+  }, [closeAllMenus, liveChannelId, streamTargetUrl, target.episode.id, target.initialTimeSec, fallbackDuration]);
 
-  const activeServer = useMemo(() => {
-    const chosen = servers[activeServerIdx] || servers[0];
-    if (!chosen) return null;
-    const safeUrl = isSafePlayerUrl(chosen.embedUrl);
-    if (!safeUrl) return null;
-    return { ...chosen, embedUrl: safeUrl };
-  }, [servers, activeServerIdx]);
-
-  const isNativeVideo = activeServer?.type === 'hls' || activeServer?.type === 'mp4';
-  const isIframeFallback = activeServer?.type === 'iframe';
-
-  // Attach HLS.js (automatic quality) or direct MP4 source to <video>
+  // Attach HLS.js (with auto + real quality levels) or direct MP4 source to <video>
   useEffect(() => {
     if (!isNativeVideo || !activeServer || !videoRef.current) return;
     const video = videoRef.current;
@@ -204,6 +308,8 @@ export function VideoPlayerModal({
       hlsRef.current = null;
     }
     setVideoBuffering(true);
+    setQualityOptions([]);
+    setActiveQualityIdx(-1);
 
     const tryNextServer = () => {
       if (activeServerIdx + 1 < servers.length) {
@@ -217,7 +323,7 @@ export function VideoPlayerModal({
     if (activeServer.type === 'hls') {
       if (Hls.isSupported()) {
         const hls = new Hls({
-          enableWorker: true,
+          enableWorker: !isPackagedAppRuntime(),
           lowLatencyMode: Boolean(target.item.isLive),
           maxBufferLength: target.item.isLive ? 18 : 30,
           startLevel: -1,
@@ -226,8 +332,24 @@ export function VideoPlayerModal({
         hls.loadSource(activeServer.embedUrl);
         hls.attachMedia(video);
 
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
           setVideoBuffering(false);
+          const uniqueHeights = new Map<number, number>();
+          (data.levels || []).forEach((lvl, idx) => {
+            if (lvl.height && !uniqueHeights.has(lvl.height)) {
+              uniqueHeights.set(lvl.height, idx);
+            }
+          });
+          const sortedLevels = Array.from(uniqueHeights.entries())
+            .sort((a, b) => b[0] - a[0])
+            .map(([height, index]) => ({
+              index,
+              height,
+              label: height >= 2160 ? '4K' : `${height}p`,
+            }));
+          if (sortedLevels.length > 0) {
+            setQualityOptions([{ index: -1, height: 0, label: 'تلقائي' }, ...sortedLevels]);
+          }
           if (
             didSeekInitialRef.current !== target.episode.id &&
             shouldResumeFromTime(
@@ -241,7 +363,13 @@ export function VideoPlayerModal({
             setCurrentTime(resumeAt);
             setResumeBannerSec(resumeAt);
           }
-          void video.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+          void video
+            .play()
+            .then(() => {
+              setIsPlaying(true);
+              scheduleAutoHide();
+            })
+            .catch(() => setIsPlaying(false));
         });
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -279,7 +407,15 @@ export function VideoPlayerModal({
     v.playbackRate = speed;
   }, [muted, volume, speed, isNativeVideo]);
 
-  // Fallback timer for non-stream preview items (no auto-advance on completion)
+  const handleSelectQuality = useCallback((levelIdx: number) => {
+    setActiveQualityIdx(levelIdx);
+    setQualityMenuOpen(false);
+    if (hlsRef.current) {
+      hlsRef.current.currentLevel = levelIdx;
+    }
+  }, []);
+
+  // Fallback timer for non-stream preview items
   useEffect(() => {
     if (isNativeVideo || isIframeFallback || loadingServers || !isPlaying) return;
     const timer = window.setInterval(() => {
@@ -312,13 +448,13 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     if (resumeBannerSec === null) return;
-    const t = window.setTimeout(() => setResumeBannerSec(null), 7000);
+    const t = window.setTimeout(() => setResumeBannerSec(null), 6500);
     return () => window.clearTimeout(t);
   }, [resumeBannerSec]);
 
   const seekBy = useCallback(
     (deltaSec: number) => {
-      if (target.item.isLive) return;
+      if (target.item.isLive || isLocked) return;
       const v = videoRef.current;
       if (isNativeVideo && v && Number.isFinite(v.duration) && v.duration > 0) {
         const next = clampNumber(v.currentTime + deltaSec, 0, v.duration);
@@ -329,10 +465,14 @@ export function VideoPlayerModal({
       }
       wakeControls();
     },
-    [isNativeVideo, realDuration, target.item.isLive, wakeControls]
+    [isLocked, isNativeVideo, realDuration, target.item.isLive, wakeControls]
   );
 
   const togglePlayPause = useCallback(() => {
+    if (isLocked) {
+      wakeControls();
+      return;
+    }
     const v = videoRef.current;
     if (isNativeVideo && v) {
       if (v.paused) {
@@ -344,8 +484,9 @@ export function VideoPlayerModal({
     } else {
       setIsPlaying((p) => !p);
     }
-    wakeControls();
-  }, [isNativeVideo, wakeControls]);
+    setControlsVisible(true);
+    scheduleAutoHide();
+  }, [isLocked, isNativeVideo, scheduleAutoHide, wakeControls]);
 
   const closePlayerCleanly = useCallback(() => {
     if (!isIframeFallback) {
@@ -378,17 +519,27 @@ export function VideoPlayerModal({
 
       if (action === 'back') {
         e.preventDefault();
-        if (speedMenuOpen) {
-          setSpeedMenuOpen(false);
+        if (isLocked) {
+          setUnlockHintVisible(true);
+          return;
+        }
+        if (anyMenuOpen) {
+          closeAllMenus();
           return;
         }
         closePlayerCleanly();
         return;
       }
 
+      if (isLocked) return;
+
       if (!isIframeFallback && (action === 'play_pause' || e.key === ' ')) {
-        // Space on a focused button toggles click naturally unless we intercept non-button targets
-        if (action === 'play_pause' || !targetEl || targetEl === document.body || targetEl.tagName.toLowerCase() === 'video') {
+        if (
+          action === 'play_pause' ||
+          !targetEl ||
+          targetEl === document.body ||
+          targetEl.tagName.toLowerCase() === 'video'
+        ) {
           e.preventDefault();
           togglePlayPause();
           return;
@@ -409,9 +560,7 @@ export function VideoPlayerModal({
       if (!isIframeFallback && (action === 'pause' || action === 'stop')) {
         e.preventDefault();
         const v = videoRef.current;
-        if (isNativeVideo && v && !v.paused) {
-          v.pause();
-        }
+        if (isNativeVideo && v && !v.paused) v.pause();
         setIsPlaying(false);
         return;
       }
@@ -457,9 +606,7 @@ export function VideoPlayerModal({
 
       if (action && action in directionMap) {
         const dir = directionMap[action];
-        if (isRange && (dir === 'ArrowLeft' || dir === 'ArrowRight')) {
-          return;
-        }
+        if (isRange && (dir === 'ArrowLeft' || dir === 'ArrowRight')) return;
 
         const root = containerRef.current;
         if (!root) return;
@@ -499,12 +646,14 @@ export function VideoPlayerModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
+    anyMenuOpen,
+    closeAllMenus,
     closePlayerCleanly,
     isIframeFallback,
+    isLocked,
     isNativeVideo,
     onSwitchLiveChannel,
     seekBy,
-    speedMenuOpen,
     target.item.isLive,
     togglePlayPause,
     wakeControls,
@@ -540,10 +689,12 @@ export function VideoPlayerModal({
       if (doc.pictureInPictureElement) {
         await doc.exitPictureInPicture?.();
       } else {
-        await (v as HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }).requestPictureInPicture?.();
+        await (
+          v as HTMLVideoElement & { requestPictureInPicture?: () => Promise<void> }
+        ).requestPictureInPicture?.();
       }
     } catch {
-      // Ignore if browser rejects PiP request
+      // Ignore unsupported PiP errors
     }
   };
 
@@ -559,6 +710,30 @@ export function VideoPlayerModal({
     }
   };
 
+  const updateBuffered = (video: HTMLVideoElement) => {
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : realDuration;
+    if (dur <= 0 || video.buffered.length === 0) return;
+    const end = video.buffered.end(video.buffered.length - 1);
+    setBufferedPercent(clampNumber((end / dur) * 100, 0, 100));
+  };
+
+  const playedPercent = realDuration > 0 ? clampNumber((currentTime / realDuration) * 100, 0, 100) : 0;
+
+  const activeQualityLabel = useMemo(() => {
+    const chosen = qualityOptions.find((q) => q.index === activeQualityIdx);
+    if (chosen && chosen.index !== -1) return chosen.label;
+    const highest = qualityOptions.find((q) => q.height > 0);
+    return highest ? highest.label : 'HD';
+  }, [activeQualityIdx, qualityOptions]);
+
+  const showChrome = !isLocked && (controlsVisible || isIframeFallback || loadingServers || !isPlaying);
+
+  const subtitleText = target.item.isLive
+    ? [target.item.genre, target.item.countryArabic].filter(Boolean).join(' · ') || 'بث مباشر متواصل'
+    : target.item.category === 'series'
+      ? `الموسم ${toArabicDigits(target.seasonNumber)} · الحلقة ${toArabicDigits(target.episode.number)}`
+      : `${target.item.genre} · ${toArabicDigits(target.item.year)}`;
+
   return (
     <div
       ref={containerRef}
@@ -566,26 +741,32 @@ export function VideoPlayerModal({
       role="dialog"
       aria-modal="true"
       aria-label={`مشغل الفيديو: ${target.item.title}`}
-      onMouseMove={wakeControls}
-      className="fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden select-none tv-safe-frame"
+      onMouseMove={() => wakeControls(true)}
+      className="fixed inset-0 z-50 bg-[#090F15] flex flex-col justify-between overflow-hidden select-none tv-safe-frame"
     >
-      {/* Main Media Surface */}
+      {/* Active Video / Backdrop Surface */}
       {isNativeVideo && activeServer ? (
         <video
           ref={videoRef}
           playsInline
           autoPlay
-          onClick={togglePlayPause}
+          onClick={handleStageTap}
           onPlay={() => setIsPlaying(true)}
           onPause={() => {
             setIsPlaying(false);
+            setControlsVisible(true);
             onProgressUpdate(latestProgressRef.current.time, latestProgressRef.current.duration, true);
           }}
           onWaiting={() => setVideoBuffering(true)}
           onCanPlay={() => setVideoBuffering(false)}
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onProgress={(e) => updateBuffered(e.currentTarget)}
+          onTimeUpdate={(e) => {
+            setCurrentTime(e.currentTarget.currentTime);
+            updateBuffered(e.currentTarget);
+          }}
           onEnded={() => {
             setIsPlaying(false);
+            setControlsVisible(true);
             onProgressUpdate(realDuration, realDuration, true);
           }}
           onLoadedMetadata={(e) => {
@@ -594,6 +775,7 @@ export function VideoPlayerModal({
                 ? e.currentTarget.duration
                 : fallbackDuration;
             setRealDuration(dur);
+            updateBuffered(e.currentTarget);
             if (
               didSeekInitialRef.current !== target.episode.id &&
               shouldResumeFromTime(target.initialTimeSec ?? 0, dur)
@@ -610,22 +792,22 @@ export function VideoPlayerModal({
               setActiveServerIdx((idx) => idx + 1);
             }
           }}
-          className="absolute inset-0 w-full h-full object-contain bg-black cursor-pointer"
+          className="absolute inset-0 w-full h-full object-contain bg-[#090F15] cursor-pointer"
         />
       ) : isIframeFallback && activeServer ? (
-        <div className="absolute inset-0 pt-16 bg-black">
+        <div className="absolute inset-0 pt-[72px] bg-[#090F15]">
           <iframe
             key={activeServer.embedUrl}
             src={activeServer.embedUrl}
             title={target.item.title}
-            className="w-full h-full border-0 bg-black"
+            className="w-full h-full border-0 bg-[#090F15]"
             allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
             sandbox="allow-scripts allow-same-origin allow-presentation"
             referrerPolicy="no-referrer"
           />
         </div>
       ) : (
-        <div className="absolute inset-0 overflow-hidden">
+        <div className="absolute inset-0 overflow-hidden cursor-pointer" onClick={handleStageTap}>
           <PosterArtwork
             src={target.episode.thumbnail || target.item.backdropUrl || target.item.posterUrl}
             alt={target.item.title}
@@ -633,94 +815,178 @@ export function VideoPlayerModal({
             className="w-full h-full opacity-70"
             imgClassName={isPlaying && !loadingServers ? 'player-ken-burns' : ''}
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#05080a] via-transparent to-[#05080a]/85" />
         </div>
       )}
 
-      {/* Top Bar: Title + Manual Servers + Close */}
-      <div
-        className={`relative z-20 px-4 lg:px-7 py-4 bg-gradient-to-b from-black/90 via-black/65 to-transparent flex flex-wrap items-center justify-between gap-3 transition-opacity duration-300 ${
-          controlsVisible || isIframeFallback || loadingServers || !isPlaying
-            ? 'opacity-100'
-            : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        <div className="flex flex-col min-w-0">
-          {target.item.isLive && (
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-400">
-              <span className="w-2 h-2 rounded-full bg-rose-500" aria-hidden="true" />
-              <span>بث مباشر</span>
-            </div>
-          )}
-          <h2 className="text-base lg:text-xl font-bold text-white truncate">
-            {target.item.title}
-            {target.item.category === 'series' &&
-              ` — الحلقة ${toArabicDigits(target.episode.number)}`}
-          </h2>
+      {/* High-Contrast Scrims (fade out completely during hands-free playback) */}
+      {!isIframeFallback && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 bg-gradient-to-b from-[#090F15]/90 via-[#090F15]/15 to-[#090F15]/95 transition-opacity duration-300 ${
+            showChrome ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+
+      {/* Screen-Lock Floating Unlock Pill */}
+      {isLocked && (
+        <div
+          className={`relative z-30 flex justify-end p-5 transition-opacity duration-200 ${
+            unlockHintVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setIsLocked(false);
+              setUnlockHintVisible(false);
+              setControlsVisible(true);
+              scheduleAutoHide();
+            }}
+            aria-label="إلغاء قفل الشاشة"
+            className="tv-focus inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#1A2027]/85 backdrop-blur-xl border border-[#4CD7F6]/60 text-[#4CD7F6] font-label font-bold text-sm shadow-2xl cursor-pointer"
+          >
+            <Lock className="w-4 h-4" aria-hidden="true" />
+            <span>إلغاء القفل</span>
+          </button>
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          {servers.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto max-w-[55vw]">
-              {servers.slice(0, 5).map((srv, idx) => (
-                <button
-                  key={srv.id}
-                  type="button"
-                  onClick={() => setActiveServerIdx(idx)}
-                  className={`tv-focus px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap cursor-pointer border transition-colors ${
-                    idx === activeServerIdx
-                      ? 'accent-bg border-transparent'
-                      : 'bg-[#171c20]/90 border-white/15 text-[#d2dde6] hover:border-white/40'
-                  }`}
-                >
-                  {srv.label.replace(/خادم/g, 'سيرفر')}
-                </button>
-              ))}
-            </div>
-          )}
-
+      {/* Top Contextual Player Header */}
+      <header
+        className={`relative z-20 p-4 sm:p-6 flex flex-wrap items-center justify-between gap-3 transition-opacity duration-300 ${
+          isIframeFallback ? 'bg-[#090F15]/95 border-b border-[#4CD7F6]/20' : ''
+        } ${showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+      >
+        {/* Right (RTL Start): Back Pill + Episode Title */}
+        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
           <button
             type="button"
             onClick={closePlayerCleanly}
-            aria-label="إغلاق المشغل"
-            className="tv-focus w-11 h-11 rounded-full aspect-square bg-[#171c20]/90 border border-white/25 text-white flex items-center justify-center hover:border-white cursor-pointer shrink-0"
+            aria-label="العودة إلى تفاصيل الحلقة"
+            className="tv-focus inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#1A2027]/70 backdrop-blur-xl border border-[#4CD7F6]/40 text-[#DDE3EC] hover:border-[#4CD7F6]/80 font-label font-bold text-sm transition-colors cursor-pointer shrink-0"
           >
-            <X className="w-5 h-5" strokeWidth={2} />
+            <ArrowRight className="w-4 h-4 text-[#4CD7F6]" strokeWidth={2.2} aria-hidden="true" />
+            <span>رجوع</span>
           </button>
+          <div className="flex flex-col min-w-0">
+            <h1 className="font-headline font-bold text-base sm:text-xl text-[#DDE3EC] truncate">
+              {target.item.title}
+            </h1>
+            <p className="text-xs sm:text-sm text-[#BCC9CD] truncate">{subtitleText}</p>
+          </div>
         </div>
-      </div>
 
-      {/* Center Status / Circular Play Button / Resume Notice */}
+        {/* Left (RTL End): Live/Quality Badge, Screen Lock & Tune/Servers */}
+        <div className="flex items-center gap-2 shrink-0 relative">
+          {target.item.isLive ? (
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-500/20 border border-rose-400/50 text-rose-300 text-xs font-label font-bold">
+              <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" aria-hidden="true" />
+              <span>مباشر · {activeQualityLabel}</span>
+            </span>
+          ) : (
+            <span className="hidden sm:inline-flex px-3.5 py-1.5 rounded-full bg-[#06B6D4]/20 border border-[#4CD7F6]/50 text-[#4CD7F6] text-xs font-label font-bold tabular-nums">
+              {activeQualityLabel}
+            </span>
+          )}
+
+          {!isIframeFallback && (
+            <button
+              type="button"
+              onClick={() => {
+                closeAllMenus();
+                setIsLocked(true);
+                setUnlockHintVisible(true);
+                setControlsVisible(false);
+                if (lockHintTimerRef.current) window.clearTimeout(lockHintTimerRef.current);
+                lockHintTimerRef.current = window.setTimeout(
+                  () => setUnlockHintVisible(false),
+                  2500
+                );
+              }}
+              aria-label="قفل الشاشة"
+              title="قفل الشاشة"
+              className="tv-focus w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-[#1A2027]/70 backdrop-blur-xl border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 flex items-center justify-center text-[#DDE3EC] transition-colors cursor-pointer"
+            >
+              <LockOpen className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+            </button>
+          )}
+
+          {servers.length > 1 && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setSpeedMenuOpen(false);
+                  setQualityMenuOpen(false);
+                  setTuneMenuOpen((o) => !o);
+                }}
+                aria-label="اختيار السيرفر وإعدادات العرض"
+                title="السيرفرات"
+                className={`tv-focus w-10 h-10 sm:w-11 sm:h-11 rounded-full backdrop-blur-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                  tuneMenuOpen
+                    ? 'bg-[#06B6D4]/25 border-[#4CD7F6] text-[#4CD7F6]'
+                    : 'bg-[#1A2027]/70 border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC]'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+              </button>
+
+              {tuneMenuOpen && (
+                <div className="absolute left-0 top-13 min-w-[190px] rounded-2xl border border-[#4CD7F6]/35 bg-[#161C22]/95 backdrop-blur-xl p-2 flex flex-col gap-1.5 shadow-2xl z-30">
+                  <span className="px-2.5 pt-1 text-[11px] font-label font-semibold text-[#BCC9CD]">
+                    سيرفرات التشغيل
+                  </span>
+                  {servers.slice(0, 6).map((srv, idx) => (
+                    <button
+                      key={srv.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveServerIdx(idx);
+                        setTuneMenuOpen(false);
+                      }}
+                      className={`tv-focus px-3 py-2 rounded-xl text-xs font-label font-bold text-right cursor-pointer transition-colors ${
+                        idx === activeServerIdx
+                          ? 'bg-[#06B6D4] text-[#00424F]'
+                          : 'text-[#DDE3EC] hover:bg-white/10'
+                      }`}
+                    >
+                      {srv.label.replace(/خادم/g, 'سيرفر')}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Center Status / Buffering / Resume Banner */}
       {!isIframeFallback && (
-        <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 gap-4 pointer-events-none">
+        <div
+          onClick={handleStageTap}
+          className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 gap-4 cursor-pointer"
+        >
           {(loadingServers || videoBuffering) && (
-            <div className="flex flex-col items-center gap-3 px-6 py-4 rounded-2xl bg-black/80 border border-white/15">
-              <Loader2 className="w-11 h-11 accent-text animate-spin" />
-              <p className="text-sm lg:text-base font-bold text-white">
+            <div className="flex flex-col items-center gap-3 px-6 py-4 rounded-2xl bg-[#1A2027]/80 backdrop-blur-xl border border-[#4CD7F6]/35 shadow-2xl pointer-events-none">
+              <Loader2 className="w-10 h-10 text-[#4CD7F6] animate-spin" aria-hidden="true" />
+              <p className="text-sm sm:text-base font-label font-bold text-[#DDE3EC]">
                 {loadingServers ? 'جارٍ تشغيل الفيديو...' : 'جارٍ التحميل...'}
               </p>
             </div>
           )}
 
-          {!loadingServers && !videoBuffering && !isPlaying && (
-            <button
-              type="button"
-              onClick={togglePlayPause}
-              aria-label="تشغيل الفيديو"
-              className="pointer-events-auto tv-focus w-24 h-24 rounded-full aspect-square shrink-0 accent-bg flex items-center justify-center shadow-2xl hover:scale-105 transition-transform cursor-pointer"
-            >
-              <Play className="w-11 h-11 fill-current" />
-            </button>
-          )}
-
           {serverError && !loadingServers && (
-            <div className="pointer-events-auto px-5 py-3 rounded-full bg-black/85 border border-white/20 text-sm font-semibold text-white">
+            <div className="px-5 py-3 rounded-full bg-[#1A2027]/90 backdrop-blur-xl border border-rose-400/40 text-sm font-label font-semibold text-[#DDE3EC] shadow-xl">
               {serverError}
             </div>
           )}
 
           {resumeBannerSec !== null && !loadingServers && (
-            <div className="pointer-events-auto flex items-center gap-3 px-4 py-2 rounded-full bg-[#0f1418] border border-white/20 text-xs lg:text-sm font-semibold text-white shadow-xl">
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center gap-3 px-4 py-2 rounded-full bg-[#1A2027]/85 backdrop-blur-xl border border-[#4CD7F6]/40 text-xs sm:text-sm font-label font-semibold text-[#DDE3EC] shadow-xl"
+            >
               <span className="tabular-nums">
                 متابعة من {formatDurationArabic(resumeBannerSec)}
               </span>
@@ -732,7 +998,7 @@ export function VideoPlayerModal({
                   setResumeBannerSec(null);
                   onProgressUpdate(0, realDuration);
                 }}
-                className="tv-focus px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-xs font-bold cursor-pointer"
+                className="tv-focus px-3 py-1 rounded-full bg-[#06B6D4]/25 border border-[#4CD7F6]/50 text-[#4CD7F6] text-xs font-bold cursor-pointer"
               >
                 من البداية
               </button>
@@ -741,228 +1007,324 @@ export function VideoPlayerModal({
         </div>
       )}
 
-      {/* Clean Bottom Controls Bar (TV Remote & Mouse friendly) */}
+      {/* Bottom Frosted-Glass Player Control Dock */}
       {!isIframeFallback && !loadingServers && (
         <div
-          className={`relative z-20 px-5 lg:px-8 pb-6 pt-10 bg-gradient-to-t from-black/95 via-black/80 to-transparent flex flex-col gap-3.5 transition-opacity duration-300 ${
-            controlsVisible || !isPlaying ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          className={`relative z-20 px-3 sm:px-6 pb-4 sm:pb-6 transition-all duration-300 ${
+            showChrome
+              ? 'opacity-100 translate-y-0'
+              : 'opacity-0 translate-y-4 pointer-events-none'
           }`}
         >
-          {/* Progress Scrubber (or Live Broadcast Bar) */}
-          {target.item.isLive ? (
-            <div className="flex items-center justify-between gap-3 px-1">
-              <div className="inline-flex items-center gap-2 text-xs font-bold text-rose-400">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" aria-hidden="true" />
-                <span>بث مباشر متواصل</span>
-              </div>
-              {target.item.countryArabic && (
-                <span className="text-xs font-semibold text-slate-300">
-                  {target.item.genre} · {target.item.countryArabic}
+          <section
+            aria-label="أزرار التحكم في المشغل"
+            className="w-full max-w-6xl mx-auto rounded-[28px] border border-[#4CD7F6]/35 bg-[#1A2027]/72 backdrop-blur-xl p-4 sm:p-6 flex flex-col gap-3.5 sm:gap-4 shadow-2xl"
+          >
+            {/* Progress / Scrub Bar Row */}
+            {target.item.isLive ? (
+              <div className="flex items-center justify-between gap-3 px-1">
+                <span className="inline-flex items-center gap-2 text-xs font-label font-bold text-rose-400">
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" aria-hidden="true" />
+                  <span>بث مباشر متواصل</span>
                 </span>
-              )}
-            </div>
-          ) : (
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-semibold text-[#e2e8f0] tabular-nums w-16 text-left">
-                {formatDurationArabic(currentTime)}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, Math.floor(realDuration))}
-                step={1}
-                value={Math.floor(Math.min(currentTime, realDuration))}
-                aria-label="شريط التقدم"
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  if (isNativeVideo && videoRef.current) {
-                    videoRef.current.currentTime = next;
-                  }
-                  setCurrentTime(next);
-                }}
-                className="tv-slider tv-focus flex-1"
-              />
-              <span className="text-xs font-semibold text-[#cbd5df] tabular-nums w-16 text-right">
-                {formatDurationArabic(realDuration)}
-              </span>
-            </div>
-          )}
+                <span className="text-xs text-[#BCC9CD] truncate">{subtitleText}</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-3 sm:gap-4" dir="ltr">
+                <span className="text-[13px] font-label font-semibold text-[#DDE3EC] tabular-nums w-14 text-right shrink-0">
+                  {formatDurationArabic(currentTime)}
+                </span>
+                <div className="relative flex-1 h-5 flex items-center group">
+                  <div className="relative w-full h-2 rounded-full bg-[#2F353C]/85 border border-[#3D494C]/40 overflow-hidden">
+                    {/* Buffered track */}
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-[#4CD7F6]/25 transition-all duration-200"
+                      style={{ width: `${bufferedPercent}%` }}
+                    />
+                    {/* Active playback track */}
+                    <div
+                      className="absolute inset-y-0 left-0 rounded-full bg-[#06B6D4]"
+                      style={{ width: `${playedPercent}%` }}
+                    />
+                  </div>
+                  {/* Circular Cyan Thumb */}
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-[#4CD7F6] border-2 border-[#090F15] shadow-lg transition-transform group-hover:scale-110"
+                    style={{ left: `${playedPercent}%` }}
+                  />
+                  {/* Interactive accessible range overlay */}
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, Math.floor(realDuration))}
+                    step={1}
+                    value={Math.floor(Math.min(currentTime, realDuration))}
+                    aria-label="شريط التقدم"
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      if (isNativeVideo && videoRef.current) {
+                        videoRef.current.currentTime = next;
+                      }
+                      setCurrentTime(next);
+                      wakeControls();
+                    }}
+                    className="tv-focus absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  />
+                </div>
+                <span className="text-[13px] font-label font-semibold text-[#BCC9CD] tabular-nums w-14 text-left shrink-0">
+                  {formatDurationArabic(realDuration)}
+                </span>
+              </div>
+            )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              {/* Circular Play/Pause Button */}
-              <button
-                type="button"
-                data-player-primary="true"
-                onClick={togglePlayPause}
-                aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
-                className="tv-focus w-14 h-14 rounded-full aspect-square shrink-0 accent-bg flex items-center justify-center shadow-lg hover:scale-105 transition-transform cursor-pointer"
-              >
-                {isPlaying ? (
-                  <Pause className="w-7 h-7 fill-current" />
+            {/* Transport & Utility Controls Row */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Right (RTL Start): Next/Prev Episode or Live Channel + Volume Pill */}
+              <div className="flex items-center gap-2">
+                {target.item.isLive && onSwitchLiveChannel ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onSwitchLiveChannel('prev')}
+                      aria-label="القناة السابقة"
+                      className="tv-focus w-10 h-10 rounded-full bg-[#252B31]/75 border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC] flex items-center justify-center cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSwitchLiveChannel('next')}
+                      aria-label="القناة التالية"
+                      className="tv-focus inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#252B31]/75 border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC] font-label font-semibold text-xs sm:text-sm cursor-pointer"
+                    >
+                      <Tv className="w-4 h-4 text-[#4CD7F6]" aria-hidden="true" />
+                      <span>القناة التالية</span>
+                      <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </>
                 ) : (
-                  <Play className="w-7 h-7 fill-current" />
+                  <>
+                    {nextEpisode && onSwitchEpisode && (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchEpisode(nextEpisode)}
+                        className="tv-focus inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#252B31]/75 border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC] font-label font-semibold text-xs sm:text-sm cursor-pointer whitespace-nowrap"
+                      >
+                        <SkipBack className="w-4 h-4" aria-hidden="true" />
+                        <span>الحلقة التالية</span>
+                      </button>
+                    )}
+                    {prevEpisode && onSwitchEpisode && (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchEpisode(prevEpisode)}
+                        aria-label={`الحلقة السابقة ${toArabicDigits(prevEpisode.number)}`}
+                        title="الحلقة السابقة"
+                        className="tv-focus w-10 h-10 rounded-full bg-[#252B31]/75 border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC] flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <SkipForward className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </>
                 )}
-              </button>
 
-              {target.item.isLive && onSwitchLiveChannel && (
-                <>
+                {/* Volume Pill */}
+                <div className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-full bg-[#252B31]/75 border border-[#3D494C]/60">
                   <button
                     type="button"
-                    onClick={() => onSwitchLiveChannel('prev')}
-                    aria-label="القناة السابقة"
-                    title="القناة السابقة"
-                    className="tv-focus inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#171c20]/90 border border-white/15 text-xs font-bold text-white hover:border-white/40 cursor-pointer"
+                    onClick={() => setMuted((m) => !m)}
+                    aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+                    className="tv-focus text-[#DDE3EC] hover:text-[#4CD7F6] cursor-pointer rounded-full"
                   >
-                    <ChevronRight className="w-4 h-4" aria-hidden="true" />
-                    <span>القناة السابقة</span>
+                    {muted || volume === 0 ? (
+                      <VolumeX className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" aria-hidden="true" />
+                    )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onSwitchLiveChannel('next')}
-                    aria-label="القناة التالية"
-                    title="القناة التالية"
-                    className="tv-focus inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#171c20]/90 border border-white/15 text-xs font-bold text-white hover:border-white/40 cursor-pointer"
-                  >
-                    <Tv className="w-3.5 h-3.5 accent-text" aria-hidden="true" />
-                    <span>القناة التالية</span>
-                    <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </>
-              )}
+                  <div className="relative w-20 h-4 flex items-center" dir="ltr">
+                    <div className="w-full h-1.5 rounded-full bg-[#090F15] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#4CD7F6]"
+                        style={{ width: `${muted ? 0 : volume}%` }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={muted ? 0 : volume}
+                      aria-label="مستوى الصوت"
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setVolume(v);
+                        if (v > 0) setMuted(false);
+                        wakeControls();
+                      }}
+                      className="tv-focus absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
 
-              {prevEpisode && onSwitchEpisode && (
-                <button
-                  type="button"
-                  onClick={() => onSwitchEpisode(prevEpisode)}
-                  aria-label={`الحلقة السابقة ${toArabicDigits(prevEpisode.number)}`}
-                  title="الحلقة السابقة"
-                  className="tv-focus w-10 h-10 rounded-full aspect-square shrink-0 bg-[#171c20]/90 border border-white/15 text-white flex items-center justify-center hover:border-white/40 cursor-pointer"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              )}
-
-              {nextEpisode && onSwitchEpisode && (
-                <button
-                  type="button"
-                  onClick={() => onSwitchEpisode(nextEpisode)}
-                  aria-label={`الحلقة التالية ${toArabicDigits(nextEpisode.number)}`}
-                  title="الحلقة التالية"
-                  className="tv-focus w-10 h-10 rounded-full aspect-square shrink-0 bg-[#171c20]/90 border border-white/15 text-white flex items-center justify-center hover:border-white/40 cursor-pointer"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-              )}
-
-              {!target.item.isLive && (
-                <>
+              {/* Center: Primary Playback Transport (-10s, Play/Pause, +10s) */}
+              <div className="flex items-center gap-3 sm:gap-4 mx-auto sm:mx-0" dir="ltr">
+                {!target.item.isLive && (
                   <button
                     type="button"
                     onClick={() => seekBy(-10)}
                     aria-label="ترجيع ١٠ ثوانٍ"
-                    className="tv-focus inline-flex items-center gap-1 px-3 py-2 rounded-full bg-[#171c20]/90 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                    title="ترجيع ١٠ ثوانٍ"
+                    className="tv-focus relative w-12 h-12 rounded-full bg-[#252B31]/80 border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC] flex items-center justify-center active:scale-95 transition-all cursor-pointer"
                   >
-                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                    <span className="tabular-nums">−١٠</span>
+                    <RotateCcw className="w-6 h-6" strokeWidth={1.8} aria-hidden="true" />
+                    <span className="absolute text-[9px] font-bold leading-none mt-0.5 tabular-nums">10</span>
                   </button>
+                )}
 
+                <button
+                  type="button"
+                  data-player-primary="true"
+                  onClick={togglePlayPause}
+                  aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+                  className="tv-focus w-14 h-14 rounded-full bg-[#06B6D4] text-[#00424F] flex items-center justify-center hover:opacity-90 active:scale-95 transition-all shadow-xl cursor-pointer shrink-0"
+                >
+                  {isPlaying ? (
+                    <Pause className="w-7 h-7 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Play className="w-7 h-7 fill-current translate-x-0.5" aria-hidden="true" />
+                  )}
+                </button>
+
+                {!target.item.isLive && (
                   <button
                     type="button"
                     onClick={() => seekBy(10)}
                     aria-label="تقديم ١٠ ثوانٍ"
-                    className="tv-focus inline-flex items-center gap-1 px-3 py-2 rounded-full bg-[#171c20]/90 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                    title="تقديم ١٠ ثوانٍ"
+                    className="tv-focus relative w-12 h-12 rounded-full bg-[#252B31]/80 border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC] flex items-center justify-center active:scale-95 transition-all cursor-pointer"
                   >
-                    <RotateCw className="w-4 h-4" aria-hidden="true" />
-                    <span className="tabular-nums">+١٠</span>
+                    <RotateCw className="w-6 h-6" strokeWidth={1.8} aria-hidden="true" />
+                    <span className="absolute text-[9px] font-bold leading-none mt-0.5 tabular-nums">10</span>
                   </button>
-                </>
-              )}
+                )}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
-                className="tv-focus w-10 h-10 rounded-full aspect-square shrink-0 bg-[#171c20]/90 border border-white/15 text-white flex items-center justify-center cursor-pointer"
-              >
-                {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
+              {/* Left (RTL End): Quality, Speed, PiP & Fullscreen */}
+              <div className="flex items-center gap-2 relative">
+                {qualityOptions.length > 0 && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpeedMenuOpen(false);
+                        setTuneMenuOpen(false);
+                        setQualityMenuOpen((o) => !o);
+                      }}
+                      aria-label="جودة الفيديو"
+                      className={`tv-focus inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-label font-bold tabular-nums cursor-pointer transition-colors ${
+                        qualityMenuOpen
+                          ? 'bg-[#06B6D4]/25 border-[#4CD7F6] text-[#4CD7F6]'
+                          : 'bg-[#252B31]/75 border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC]'
+                      }`}
+                    >
+                      <span>{activeQualityLabel}</span>
+                    </button>
+                    {qualityMenuOpen && (
+                      <div className="absolute bottom-12 left-0 bg-[#161C22]/95 backdrop-blur-xl border border-[#4CD7F6]/35 rounded-2xl p-1.5 flex flex-col gap-1 min-w-[110px] shadow-2xl">
+                        {qualityOptions.map((q) => (
+                          <button
+                            key={q.index}
+                            type="button"
+                            onClick={() => handleSelectQuality(q.index)}
+                            className={`tv-focus px-3 py-1.5 rounded-xl text-xs font-label font-bold text-right tabular-nums cursor-pointer ${
+                              activeQualityIdx === q.index
+                                ? 'bg-[#06B6D4] text-[#00424F]'
+                                : 'text-[#DDE3EC] hover:bg-white/10'
+                            }`}
+                          >
+                            {q.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={muted ? 0 : volume}
-                aria-label="مستوى الصوت"
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setVolume(v);
-                  if (v > 0) setMuted(false);
-                }}
-                className="tv-slider tv-focus hidden sm:block w-24"
-              />
-            </div>
+                {!target.item.isLive && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQualityMenuOpen(false);
+                        setTuneMenuOpen(false);
+                        setSpeedMenuOpen((o) => !o);
+                      }}
+                      aria-label="سرعة التشغيل"
+                      className={`tv-focus inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-label font-bold tabular-nums cursor-pointer transition-colors ${
+                        speedMenuOpen
+                          ? 'bg-[#06B6D4]/25 border-[#4CD7F6] text-[#4CD7F6]'
+                          : 'bg-[#252B31]/75 border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC]'
+                      }`}
+                    >
+                      <Gauge className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{toArabicDigits(String(speed).replace('.', '٫'))}×</span>
+                    </button>
+                    {speedMenuOpen && (
+                      <div className="absolute bottom-12 left-0 bg-[#161C22]/95 backdrop-blur-xl border border-[#4CD7F6]/35 rounded-2xl p-1.5 flex flex-col gap-1 min-w-[100px] shadow-2xl">
+                        {SPEED_OPTIONS.map((sp) => (
+                          <button
+                            key={sp}
+                            type="button"
+                            onClick={() => {
+                              setSpeed(sp);
+                              setSpeedMenuOpen(false);
+                            }}
+                            className={`tv-focus px-3 py-1.5 rounded-xl text-xs font-label font-bold text-right tabular-nums cursor-pointer ${
+                              speed === sp
+                                ? 'bg-[#06B6D4] text-[#00424F]'
+                                : 'text-[#DDE3EC] hover:bg-white/10'
+                            }`}
+                          >
+                            {toArabicDigits(String(sp).replace('.', '٫'))}×
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-            <div className="flex items-center gap-2 relative">
-              {/* Speed Menu (hidden for Live TV) */}
-              {!target.item.isLive && (
-                <div className="relative">
+                {isNativeVideo && pipSupported && (
                   <button
                     type="button"
-                    onClick={() => setSpeedMenuOpen((o) => !o)}
-                    aria-label="سرعة التشغيل"
-                    className="tv-focus inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#171c20]/90 border border-white/15 text-xs font-bold text-white tabular-nums cursor-pointer"
+                    onClick={togglePictureInPicture}
+                    aria-label={isPip ? 'إنهاء صورة داخل صورة' : 'صورة داخل صورة'}
+                    className={`tv-focus w-10 h-10 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
+                      isPip
+                        ? 'bg-[#06B6D4]/25 border-[#4CD7F6] text-[#4CD7F6]'
+                        : 'bg-[#252B31]/75 border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC]'
+                    }`}
                   >
-                    <Gauge className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{toArabicDigits(String(speed).replace('.', '٫'))}×</span>
+                    <PictureInPicture2 className="w-4 h-4" aria-hidden="true" />
                   </button>
-                  {speedMenuOpen && (
-                    <div className="absolute bottom-12 left-0 bg-[#11161c] border border-white/20 rounded-xl p-1.5 flex flex-col gap-1 min-w-[100px] shadow-2xl">
-                      {SPEED_OPTIONS.map((sp) => (
-                        <button
-                          key={sp}
-                          type="button"
-                          onClick={() => {
-                            setSpeed(sp);
-                            setSpeedMenuOpen(false);
-                          }}
-                          className={`tv-focus px-3 py-1.5 rounded-lg text-xs font-semibold text-right tabular-nums cursor-pointer ${
-                            speed === sp ? 'accent-bg' : 'text-[#e6ebf0] hover:bg-white/10'
-                          }`}
-                        >
-                          {toArabicDigits(String(sp).replace('.', '٫'))}×
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
 
-              {isNativeVideo && pipSupported && (
                 <button
                   type="button"
-                  onClick={togglePictureInPicture}
-                  aria-label={isPip ? 'إنهاء صورة داخل صورة' : 'صورة داخل صورة'}
-                  className={`tv-focus w-10 h-10 rounded-full aspect-square shrink-0 border flex items-center justify-center cursor-pointer ${
-                    isPip
-                      ? 'accent-bg-soft border'
-                      : 'bg-[#171c20]/90 border-white/15 text-white'
-                  }`}
+                  onClick={toggleFullscreen}
+                  aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                  className="tv-focus w-10 h-10 rounded-full bg-[#252B31]/75 border border-[#3D494C]/60 hover:border-[#4CD7F6]/70 text-[#DDE3EC] flex items-center justify-center cursor-pointer transition-colors"
                 >
-                  <PictureInPicture2 className="w-4 h-4" aria-hidden="true" />
+                  {isFullscreen ? (
+                    <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                  )}
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                aria-label={isFullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-                className="tv-focus w-10 h-10 rounded-full aspect-square shrink-0 bg-[#171c20]/90 border border-white/15 text-white flex items-center justify-center cursor-pointer"
-              >
-                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              </button>
+              </div>
             </div>
-          </div>
+          </section>
         </div>
       )}
     </div>
