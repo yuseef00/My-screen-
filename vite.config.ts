@@ -1,9 +1,12 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import * as esbuild from 'esbuild';
+import * as lightningcss from 'lightningcss';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { flattenCssLayers, transformPackagedIndexHtml } from './scripts/tvCompat.mjs';
 
 export default defineConfig(() => {
   const buildTarget = process.env.BUILD_TARGET || 'web';
@@ -14,6 +17,19 @@ export default defineConfig(() => {
     define: {
       'import.meta.env.VITE_BUILD_TARGET': JSON.stringify(buildTarget),
     },
+    ...(isPackagedTarget
+      ? {
+          build: {
+            target: 'es2015',
+            cssTarget: 'chrome64',
+            rolldownOptions: {
+              output: {
+                inlineDynamicImports: true,
+              },
+            },
+          },
+        }
+      : {}),
     plugins: [
       react(),
       tailwindcss(),
@@ -136,6 +152,40 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
+          }
+
+          if (isPackagedTarget && fs.existsSync(distDir)) {
+            const assetsDir = path.join(distDir, 'assets');
+            if (fs.existsSync(assetsDir)) {
+              for (const entry of fs.readdirSync(assetsDir)) {
+                const fullPath = path.join(assetsDir, entry);
+                if (entry.endsWith('.js')) {
+                  const rawJs = fs.readFileSync(fullPath, 'utf8');
+                  const transformed = esbuild.transformSync(rawJs, {
+                    target: 'chrome64',
+                    format: 'iife',
+                    minify: true,
+                  });
+                  fs.writeFileSync(fullPath, transformed.code, 'utf8');
+                } else if (entry.endsWith('.css')) {
+                  const rawCss = fs.readFileSync(fullPath);
+                  const lowered = lightningcss.transform({
+                    filename: entry,
+                    code: rawCss,
+                    minify: true,
+                    targets: { chrome: 64 << 16 },
+                  });
+                  const flattened = flattenCssLayers(lowered.code.toString());
+                  fs.writeFileSync(fullPath, flattened, 'utf8');
+                }
+              }
+            }
+
+            const distHtmlPath = path.join(distDir, 'index.html');
+            if (fs.existsSync(distHtmlPath)) {
+              const rawHtml = fs.readFileSync(distHtmlPath, 'utf8');
+              fs.writeFileSync(distHtmlPath, transformPackagedIndexHtml(rawHtml), 'utf8');
+            }
           }
         },
       },

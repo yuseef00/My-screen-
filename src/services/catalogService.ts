@@ -58,9 +58,17 @@ async function fetchDirectLiveDataset(): Promise<MediaItem[]> {
 }
 
 export const SOURCE_META: Record<SourceId, { label: string; shortNote: string }> = {
+  krmze: {
+    label: 'مكتبة الدراما التركية',
+    shortNote: 'أحدث المسلسلات والحلقات التركية المترجمة والمدبلجة',
+  },
   krmzi: {
     label: 'مكتبة الدراما',
     shortNote: 'مسلسلات درامية كاملة الحلقات',
+  },
+  lazora: {
+    label: 'مكتبة الترفيه الشاملة',
+    shortNote: 'مسلسلات وأفلام عربية وتركية وأجنبية وآسيوية وهندية',
   },
   larozaa: {
     label: 'المكتبة العامة',
@@ -162,9 +170,9 @@ export async function loadCatalog(
   items: MediaItem[];
   sourceResults: SourceFetchResult[];
 }> {
-  const enabledSources = (['krmzi', 'larozaa'] as SourceId[]).filter((s) => activeSources[s]);
-  const targetSources: SourceId[] =
-    enabledSources.length > 0 ? enabledSources : ['krmzi', 'larozaa'];
+  const allSourceIds: SourceId[] = ['krmze', 'krmzi', 'lazora', 'larozaa'];
+  const enabledSources = allSourceIds.filter((s) => activeSources[s] !== false);
+  const targetSources: SourceId[] = enabledSources.length > 0 ? enabledSources : allSourceIds;
 
   const [results, liveChannels] = await Promise.all([
     Promise.all(targetSources.map((source) => fetchFromSource(source))),
@@ -191,11 +199,18 @@ export async function loadCatalog(
 }
 
 export async function fetchSeriesEpisodes(
-  externalUrl: string
+  externalUrl: string,
+  alternateUrls?: string[]
 ): Promise<SeriesEpisodesResponse> {
   try {
+    const params = new URLSearchParams({ url: externalUrl });
+    for (const alt of alternateUrls || []) {
+      if (alt && alt !== externalUrl) {
+        params.append('alt', alt);
+      }
+    }
     const response = await fetch(
-      resolveApiUrl(`/api/series/episodes?url=${encodeURIComponent(externalUrl)}`),
+      resolveApiUrl(`/api/series/episodes?${params.toString()}`),
       { method: 'GET', headers: { Accept: 'application/json' } }
     );
     if (!response.ok) {

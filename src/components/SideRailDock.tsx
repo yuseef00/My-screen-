@@ -5,10 +5,10 @@ import {
   Flame,
   Home,
   Menu,
-  Radio,
   Settings,
   ShieldCheck,
   Trophy,
+  Tv,
 } from 'lucide-react';
 import type { ScreenId, SectionId } from '../types/media';
 
@@ -63,9 +63,9 @@ export function SideRailDock({
     },
     {
       key: 'live',
-      label: 'البث المباشر',
+      label: 'التلفاز',
       active: screen.type === 'section' && screen.section === 'live',
-      icon: Radio,
+      icon: Tv,
       action: () => onNavigateSection('live'),
     },
     {

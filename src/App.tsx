@@ -73,7 +73,14 @@ export default function App() {
     DEFAULT_SETTINGS
   );
   const settings = useMemo<AppSettings>(
-    () => ({ ...DEFAULT_SETTINGS, ...rawSettings }),
+    () => ({
+      ...DEFAULT_SETTINGS,
+      ...rawSettings,
+      activeSources: {
+        ...DEFAULT_SETTINGS.activeSources,
+        ...(rawSettings?.activeSources || {}),
+      },
+    }),
     [rawSettings]
   );
 
@@ -421,11 +428,11 @@ export default function App() {
   }, []);
 
   const handleNavigateSection = useCallback(
-    (section: Exclude<SectionId, 'home'>) => {
+    (section: Exclude<SectionId, 'home'>, initialGenre?: string) => {
       if (section !== 'search') {
         setSearchOpen(false);
       }
-      navigate({ type: 'section', section });
+      navigate({ type: 'section', section, initialGenre });
     },
     [navigate]
   );
@@ -875,6 +882,7 @@ export default function App() {
             <HomeView
               items={catalog}
               watchProgress={watchProgress}
+              favoriteIds={favorites}
               updatedFavoriteIds={updatedFavoriteIds}
               onOpenDetail={handleOpenDetail}
               onPlayItem={handlePlayItemDirect}
@@ -889,6 +897,7 @@ export default function App() {
               watchProgress={watchProgress}
               updatedFavoriteIds={updatedFavoriteIds}
               searchQuery={searchQuery}
+              initialGenre={screen.initialGenre}
               onOpenDetail={(id) => handleOpenDetail(id)}
               onPlayItem={(item) => handlePlayItemDirect(item)}
               onClearSearch={() => {

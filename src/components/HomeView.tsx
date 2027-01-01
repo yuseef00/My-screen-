@@ -1,7 +1,12 @@
+import { useMemo, useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
+  Clapperboard,
   Clock,
+  Film,
   Flame,
+  Layers,
   Play,
   PlayCircle,
   Radio,
@@ -9,14 +14,17 @@ import {
   Star,
   Trophy,
   Tv,
+  Wand2,
 } from 'lucide-react';
 import { PosterArtwork } from './PosterArtwork';
 import { MediaCard } from './MediaCard';
 import { resolveStaticAssetUrl } from '../utils/apiConfig';
 import {
   calculateProgressPercent,
+  computePersonalizedRecommendations,
   formatRatingArabic,
   getLatestEpisodeNumber,
+  groupCatalogByCategoryLists,
   toArabicDigits,
 } from '../utils/catalogLogic';
 import type { MediaItem, SectionId, WatchProgressEntry } from '../types/media';
@@ -24,10 +32,11 @@ import type { MediaItem, SectionId, WatchProgressEntry } from '../types/media';
 interface HomeViewProps {
   items: MediaItem[];
   watchProgress: WatchProgressEntry[];
+  favoriteIds: string[];
   updatedFavoriteIds: Set<string>;
   onOpenDetail: (itemId: string, seasonNumber?: number, episodeId?: string) => void;
   onPlayItem: (item: MediaItem, seasonNumber?: number, episodeId?: string) => void;
-  onOpenSection: (section: Exclude<SectionId, 'home'>) => void;
+  onOpenSection: (section: Exclude<SectionId, 'home'>, initialGenre?: string) => void;
 }
 
 function compactDisplayTitle(title: string): string {
@@ -43,11 +52,13 @@ function compactDisplayTitle(title: string): string {
 export function HomeView({
   items,
   watchProgress,
+  favoriteIds,
   updatedFavoriteIds,
   onOpenDetail,
   onPlayItem,
   onOpenSection,
 }: HomeViewProps) {
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
   const featured = items.find((i) => i.isFeatured) || items[0];
 
   const moviesBento = items
@@ -77,7 +88,20 @@ export function HomeView({
     .filter((i) => i.category === 'series' && (i.hasNewEpisode || updatedFavoriteIds.has(i.id)))
     .slice(0, 10);
   const allSeries = items.filter((i) => i.category === 'series');
-  const previewSeries = allSeries.slice(0, 15);
+
+  const recommendedItems = useMemo(
+    () => computePersonalizedRecommendations(items, watchProgress, favoriteIds, 10),
+    [items, watchProgress, favoriteIds]
+  );
+
+  const categoryGroups = useMemo(() => groupCatalogByCategoryLists(items), [items]);
+
+  const toggleCategoryGroup = (groupId: string) => {
+    setExpandedCategories((prev) => ({
+      ...prev,
+      [groupId]: !prev[groupId],
+    }));
+  };
 
   const progressMap = new Map(watchProgress.map((p) => [p.itemId, p]));
   const continueItems = watchProgress
@@ -311,11 +335,11 @@ export function HomeView({
           </div>
         </div>
 
-        {/* Quadrant 3 (Bottom-Right): البث المباشر (Glowing Cyan Glass Tiles) */}
+        {/* Quadrant 3 (Bottom-Right): التلفاز (Glowing Cyan Glass Tiles) */}
         <div className="flex flex-col gap-3.5 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-headline text-xl sm:text-[22px] font-bold text-ink">
-              البث المباشر
+              التلفاز
             </h2>
             <button
               type="button"
@@ -565,54 +589,180 @@ export function HomeView({
         </section>
       )}
 
-      {/* Unified All Series Showcase Grid */}
-      {previewSeries.length > 0 && (
-        <section aria-label="المكتبة الكاملة" className="flex flex-col gap-4 pb-6">
+      {/* Personalized Recommendations Row ("مقترح لك") */}
+      {recommendedItems.length > 0 && (
+        <section aria-label="مقترح لك" className="flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex flex-col">
-              <h2 className="font-headline text-xl font-bold text-ink">جميع المسلسلات</h2>
-              <span className="text-xs text-muted tabular-nums">
-                {toArabicDigits(allSeries.length)} مسلسل متاح للمشاهدة الكاملة
-              </span>
+            <div className="flex items-center gap-2">
+              <Wand2 className="w-5 h-5 accent-text" strokeWidth={2} aria-hidden="true" />
+              <div className="flex flex-col">
+                <h2 className="font-headline text-xl font-bold text-ink">مقترح لك</h2>
+                <span className="text-xs text-muted">
+                  مختارات مخصصة وفق مشاهداتك ومفضلتك
+                </span>
+              </div>
             </div>
             <button
               type="button"
-              onClick={() => onOpenSection('series')}
+              onClick={() => onOpenSection('trending')}
               className="tv-focus inline-flex items-center gap-1 text-sm font-label font-semibold accent-text hover:opacity-85 cursor-pointer rounded-md px-1"
             >
-              <span>عرض الكل</span>
+              <span>المزيد</span>
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-            {previewSeries.map((ser) => {
-              const saved = progressMap.get(ser.id);
+            {recommendedItems.map((rec) => {
+              const saved = progressMap.get(rec.id);
               const percent = saved
                 ? calculateProgressPercent(saved.currentTimeSec, saved.durationSec)
                 : 0;
               return (
                 <MediaCard
-                  key={ser.id}
-                  item={ser}
+                  key={`rec-${rec.id}`}
+                  item={rec}
                   progressPercent={percent}
-                  isFavoriteUpdated={updatedFavoriteIds.has(ser.id)}
+                  isFavoriteUpdated={updatedFavoriteIds.has(rec.id)}
                   onOpen={onOpenDetail}
                 />
               );
             })}
           </div>
-          {allSeries.length > previewSeries.length && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                onClick={() => onOpenSection('series')}
-                className="tv-focus px-7 py-2.5 rounded-full surface-panel hover:border-[var(--accent)] text-sm font-label font-bold text-ink cursor-pointer tabular-nums inline-flex items-center gap-2"
-              >
-                <Play className="w-4 h-4 accent-text" aria-hidden="true" />
-                <span>تصفح جميع المسلسلات ({toArabicDigits(allSeries.length)})</span>
-              </button>
+        </section>
+      )}
+
+      {/* Standalone Expandable Category Lists */}
+      {categoryGroups.length > 0 && (
+        <section aria-label="قوائم التصنيفات" className="flex flex-col gap-4 pb-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="w-5 h-5 accent-text" strokeWidth={2} aria-hidden="true" />
+              <div className="flex flex-col">
+                <h2 className="font-headline text-xl font-bold text-ink">التصنيفات والقوائم</h2>
+                <span className="text-xs text-muted">
+                  اضغط على أي تصنيف لفتح قائمته كاملة
+                </span>
+              </div>
             </div>
-          )}
+            <button
+              type="button"
+              onClick={() => onOpenSection('series')}
+              className="tv-focus inline-flex items-center gap-1 text-sm font-label font-semibold accent-text hover:opacity-85 cursor-pointer rounded-md px-1 tabular-nums"
+            >
+              <span>تصفح الكل ({toArabicDigits(allSeries.length)})</span>
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-3">
+            {categoryGroups.map((group) => {
+              const isExpanded = Boolean(expandedCategories[group.id]);
+              const isMovieGroup = group.category === 'movie';
+              const shownItems = group.items.slice(0, 15);
+              return (
+                <div
+                  key={group.id}
+                  className="surface-panel rounded-2xl overflow-hidden border border-line transition-colors"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleCategoryGroup(group.id)}
+                    className="tv-focus w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-right hover:bg-white/[0.03] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <span className="w-10 h-10 rounded-xl accent-bg-soft border flex items-center justify-center shrink-0">
+                        {isMovieGroup ? (
+                          <Film className="w-5 h-5" strokeWidth={2} aria-hidden="true" />
+                        ) : (
+                          <Clapperboard className="w-5 h-5" strokeWidth={2} aria-hidden="true" />
+                        )}
+                      </span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="font-headline text-base sm:text-lg font-bold text-ink truncate">
+                          {group.title}
+                        </span>
+                        <span className="text-xs text-muted tabular-nums">
+                          {toArabicDigits(group.items.length)} عمل ·{' '}
+                          {isExpanded ? 'اضغط للإغلاق' : 'اضغط للفتح'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div
+                        className="hidden sm:flex items-center -space-x-2 space-x-reverse"
+                        aria-hidden="true"
+                      >
+                        {group.items.slice(0, 4).map((preview) => (
+                          <div
+                            key={preview.id}
+                            className="w-8 h-11 rounded-lg overflow-hidden border border-white/15 bg-[#090F15] relative shadow-sm"
+                          >
+                            <PosterArtwork
+                              src={preview.posterUrl}
+                              alt=""
+                              theme={preview.posterTheme}
+                              className="w-full h-full"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <span
+                        className={`w-9 h-9 rounded-full surface-elevated flex items-center justify-center transition-colors ${
+                          isExpanded ? 'border-[var(--accent)]' : ''
+                        }`}
+                      >
+                        <ChevronDown
+                          className={`w-4 h-4 accent-text transition-transform duration-200 ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="p-4 sm:p-5 pt-3 border-t border-line flex flex-col gap-4">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
+                        {shownItems.map((entry) => {
+                          const saved = progressMap.get(entry.id);
+                          const percent = saved
+                            ? calculateProgressPercent(saved.currentTimeSec, saved.durationSec)
+                            : 0;
+                          return (
+                            <MediaCard
+                              key={`${group.id}-${entry.id}`}
+                              item={entry}
+                              progressPercent={percent}
+                              isFavoriteUpdated={updatedFavoriteIds.has(entry.id)}
+                              onOpen={onOpenDetail}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenSection(isMovieGroup ? 'movies' : 'series', group.genre)
+                          }
+                          className="tv-focus inline-flex items-center gap-1.5 px-4 py-2 rounded-full surface-elevated hover:border-[var(--accent)] text-xs sm:text-sm font-label font-bold accent-text cursor-pointer tabular-nums"
+                        >
+                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            عرض الكل في {group.title} ({toArabicDigits(group.items.length)})
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
     </div>

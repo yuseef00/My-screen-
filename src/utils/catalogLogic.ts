@@ -7,6 +7,7 @@ import type {
   PosterTheme,
   SourceId,
   SubtitleCue,
+  WatchProgressEntry,
 } from '../types/media';
 
 const ARABIC_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
@@ -74,16 +75,114 @@ export function sanitizeMediaUrl(rawUrl: string | undefined | null): string | un
 export function normalizeArabicSearch(text: string): string {
   return text
     .toLowerCase()
-    .replace(/[\u064B-\u065F\u0670]/g, '') // remove tashkeel
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '') // remove tashkeel & tatweel
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[أإآ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
+    .replace(/\s+/g, ' ')
     .trim();
+}
+
+const ARABIC_STOPWORDS = new Set([
+  'مسلسل',
+  'فيلم',
+  'افلام',
+  'مسلسلات',
+  'الحلقه',
+  'حلقه',
+  'مترجم',
+  'مترجمه',
+  'مدبلج',
+  'مدبلجه',
+  'اون',
+  'لاين',
+  'كامل',
+  'كامله',
+  'hd',
+  'في',
+  'من',
+  'على',
+  'عن',
+]);
+
+function extractSearchTokens(text: string): string[] {
+  const norm = normalizeArabicSearch(text);
+  if (!norm) return [];
+  return norm
+    .split(/[\s\-–|_:.,/()]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !ARABIC_STOPWORDS.has(t));
+}
+
+/**
+ * Multi-token Arabic relevance scorer across title, genre, cast, and description.
+ * Returns 0 when the query does not match.
+ */
+export function scoreArabicRelevance(item: MediaItem, rawQuery: string): number {
+  const normQuery = normalizeArabicSearch(rawQuery || '');
+  if (!normQuery) return 0;
+
+  const titleNorm = normalizeArabicSearch(item.title);
+  const genreNorm = normalizeArabicSearch(item.genre);
+  const castNorm = normalizeArabicSearch(item.cast.map((c) => c.name).join(' '));
+  const descNorm = normalizeArabicSearch(item.description);
+
+  const tokens = normQuery.split(/\s+/).filter((t) => t.length >= 1);
+  if (tokens.length === 0) return 0;
+
+  let score = 0;
+
+  if (titleNorm === normQuery) {
+    score += 500;
+  } else if (titleNorm.startsWith(normQuery)) {
+    score += 360;
+  } else if (titleNorm.includes(normQuery)) {
+    score += 240;
+  }
+
+  let matchedInTitle = 0;
+  let matchedAnywhere = 0;
+  const fullHaystack = `${titleNorm} ${genreNorm} ${castNorm} ${descNorm}`;
+
+  for (const token of tokens) {
+    if (titleNorm.includes(token)) {
+      matchedInTitle += 1;
+      matchedAnywhere += 1;
+      score += 55;
+    } else if (genreNorm.includes(token) || castNorm.includes(token)) {
+      matchedAnywhere += 1;
+      score += 32;
+    } else if (descNorm.includes(token)) {
+      matchedAnywhere += 1;
+      score += 18;
+    } else if (fullHaystack.includes(token)) {
+      matchedAnywhere += 1;
+      score += 12;
+    }
+  }
+
+  if (matchedAnywhere === 0) return 0;
+
+  // Require all meaningful tokens to match when query has 2+ tokens
+  if (tokens.length > 1 && matchedAnywhere < tokens.length) {
+    return 0;
+  }
+
+  if (matchedInTitle === tokens.length) {
+    score += 120;
+  }
+
+  score += item.viewsScore * 0.25 + item.rating * 1.5;
+  if (item.posterUrl) score += 8;
+
+  return score;
 }
 
 export function filterAndSortCatalog(items: MediaItem[], options: FilterOptions): MediaItem[] {
   const normalizedQuery = normalizeArabicSearch(options.query || '');
   const continueSet = new Set(options.continueIds || []);
+  const relevanceById = new Map<string, number>();
 
   const filtered = items.filter((item) => {
     if (options.section === 'series' && item.category !== 'series') return false;
@@ -99,17 +198,22 @@ export function filterAndSortCatalog(items: MediaItem[], options: FilterOptions)
     if (item.rating < options.minRating) return false;
 
     if (normalizedQuery) {
-      const hay = normalizeArabicSearch(
-        `${item.title} ${item.genre} ${item.description} ${item.cast.map((c) => c.name).join(' ')}`
-      );
-      if (!hay.includes(normalizedQuery)) return false;
+      const rel = scoreArabicRelevance(item, normalizedQuery);
+      if (rel <= 0) return false;
+      relevanceById.set(item.id, rel);
     }
 
     return true;
   });
 
   const sorted = [...filtered];
-  if (options.sortBy === 'rating') {
+  if (normalizedQuery && options.sortBy === 'trending') {
+    sorted.sort(
+      (a, b) =>
+        (relevanceById.get(b.id) ?? 0) - (relevanceById.get(a.id) ?? 0) ||
+        b.viewsScore - a.viewsScore
+    );
+  } else if (options.sortBy === 'rating') {
     sorted.sort((a, b) => b.rating - a.rating || b.viewsScore - a.viewsScore);
   } else if (options.sortBy === 'newest') {
     sorted.sort((a, b) => b.year - a.year || b.rating - a.rating);
@@ -208,7 +312,7 @@ function stripHtmlTags(raw: string): string {
 
 const NAV_NOISE_PATTERNS = [
   /^(الرئيسيه|المسلسلات|الافلام|رمضان|قائمه المسلسلات|اضيف حديثا|الاكثر مشاهده|اتصل بنا|تواصل|تسجيل|دخول|سياسه|شروط|الخصوصيه|مسلسلات|افلام|القناه|البث المباشر|الاعلانات|مباشر|المزيد|عرض الكل)$/i,
-  /(موقع قرمزي|موقع كرمزي|موقع لاروزا|فيديو لاروزا|قصه عشق|قصة عشق|برستيج|تليجرام|انستغرام|فيسبوك|تويتر|يوتيوب)/i,
+  /(موقع قرمزي|موقع كرمزي|موقع لاروزا|فيديو لاروزا|موقع لازورا|فيديو لازورا|قصه عشق|قصة عشق|برستيج|تليجرام|انستغرام|فيسبوك|تويتر|يوتيوب)/i,
 ];
 
 function isSiteNoiseTitle(normalizedTitle: string): boolean {
@@ -222,7 +326,7 @@ function isSiteNoiseTitle(normalizedTitle: string): boolean {
 
 function cleanExternalTitle(raw: string): string {
   return stripHtmlTags(raw)
-    .replace(/\s*[-–|]\s*(قرمزي|كرمزي|لاروزا|فيديو لاروزا|قصة عشق).*$/i, '')
+    .replace(/\s*[-–|]\s*(قرمزي|كرمزي|لاروزا|فيديو لاروزا|لازورا|فيديو لازورا|lazora|قصة عشق).*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -400,13 +504,14 @@ export function parseKrmziHtml(
 }
 
 /**
- * Exact parser for larozaa-tv.website (.thumbnail cards with video.php links and pm-label-duration).
+ * Exact parser for larozaa-tv.website & lazora1.beauty (.thumbnail cards with video.php / watch.php links and pm-label-duration).
  */
 export function parseLarozaaHtml(
   html: string,
   baseUrl: string,
   defaultCategory: 'series' | 'movie' = 'series',
-  genreLabel?: string
+  genreLabel?: string,
+  sourceId: SourceId = 'larozaa'
 ): MediaItem[] {
   if (!html || typeof html !== 'string') return [];
 
@@ -416,7 +521,8 @@ export function parseLarozaaHtml(
 
   for (const rawBlock of blocks) {
     if (results.length >= 60) break;
-    const block = rawBlock.slice(0, 1700);
+    // Cards on lazora1.beauty may embed an inline .ribon <style> block before <img>
+    const block = rawBlock.slice(0, 2800);
 
     const hrefMatch = block.match(/<a\b[^>]*href=["']([^"']*(?:video\.php|watch\.php|episode)[^"']*)["'][^>]*>/i);
     if (!hrefMatch) continue;
@@ -431,10 +537,16 @@ export function parseLarozaaHtml(
       continue;
     }
 
-    const titleAttrMatch = block.match(/<a\b[^>]*title=["']([^"']+)["']/i);
-    const altMatch = block.match(/<img\b[^>]*alt=["']([^"']+)["']/i);
+    const videoTitleMatch =
+      block.match(
+        /<a\b[^>]*href=["'][^"']*(?:video\.php|watch\.php|episode)[^"']*["'][^>]*title=["']([^"']+)["']/i
+      ) ||
+      block.match(
+        /<a\b[^>]*title=["']([^"']+)["'][^>]*href=["'][^"']*(?:video\.php|watch\.php|episode)[^"']*["']/i
+      );
     const h3Match = block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
-    const rawTitle = titleAttrMatch?.[1] || h3Match?.[1] || altMatch?.[1] || '';
+    const altMatch = block.match(/<img\b[^>]*alt=["']([^"']+)["']/i);
+    const rawTitle = videoTitleMatch?.[1] || h3Match?.[1] || altMatch?.[1] || '';
     const title = cleanExternalTitle(rawTitle);
     if (!title || title.length < 3 || !/[\u0600-\u06FF]/.test(title)) continue;
 
@@ -466,11 +578,129 @@ export function parseLarozaaHtml(
 
     results.push(
       buildScrapedItem({
-        id: `ext-larozaa-${isMovie ? 'mov' : 'ep'}-${results.length + 1}`,
+        id: `ext-${sourceId}-${isMovie ? 'mov' : 'ep'}-${results.length + 1}`,
         title: displayTitle,
         category: isMovie ? 'movie' : 'series',
         genre: genreLabel || (isMovie ? 'أفلام' : 'دراما عربية'),
-        sourceId: 'larozaa',
+        sourceId,
+        posterUrl,
+        externalUrl,
+        episodeNumber: Number.isFinite(epNum) ? epNum : 1,
+        durationLabel: durMatch,
+        durationSec: durMatch ? parseDurationLabelToSec(durMatch) : undefined,
+        index: results.length,
+      })
+    );
+  }
+
+  return results;
+}
+
+const KRMZE_GENRE_SLUGS = new Set([
+  'romance',
+  'family',
+  'action-adventure',
+  'crime',
+  'war',
+  'history',
+  'comedy',
+  'drama',
+  'historical',
+  'turkish',
+]);
+
+function isKrmzeGenreOrNavUrl(url: URL): boolean {
+  if (url.pathname === '/series.php') {
+    const slug = (url.searchParams.get('s') || '').toLowerCase();
+    if (!slug || KRMZE_GENRE_SLUGS.has(slug)) return true;
+  }
+  return false;
+}
+
+/**
+ * Exact parser for krmze.org (<a class="kz-card"> cards for episodes, series, and movies).
+ */
+export function parseKrmzeHtml(
+  html: string,
+  baseUrl: string,
+  defaultCategory: 'series' | 'movie' = 'series',
+  genreLabel?: string
+): MediaItem[] {
+  if (!html || typeof html !== 'string') return [];
+
+  const cardPattern = /<a\b([^>]*class=["'][^"']*\bkz-card\b[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi;
+  const seen = new Set<string>();
+  const results: MediaItem[] = [];
+
+  let match: RegExpExecArray | null;
+  while ((match = cardPattern.exec(html)) !== null && results.length < 80) {
+    const attrs = match[1];
+    const inner = match[2];
+
+    // Skip upcoming placeholders ("قريبًا") and actor/nav cards without playable videos
+    if (/kz-x\b/i.test(inner) || /<u>\s*قريب[اً]?\s*<\/u>/i.test(inner)) {
+      continue;
+    }
+
+    const hrefMatch = attrs.match(/\bhref=["']([^"']+)["']/i);
+    if (!hrefMatch) continue;
+
+    let externalUrl: string | undefined;
+    let parsedUrl: URL | undefined;
+    try {
+      const u = new URL(hrefMatch[1], baseUrl);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') continue;
+      if (isKrmzeGenreOrNavUrl(u)) continue;
+      if (!/\/(?:video\.php|series\.php|movies?\.php|watch\.php)/i.test(u.pathname)) continue;
+      externalUrl = u.toString();
+      parsedUrl = u;
+    } catch {
+      continue;
+    }
+
+    const titleAttrMatch = attrs.match(/\btitle=["']([^"']+)["']/i);
+    const t1Match = inner.match(/<span\s+class=["'][^"']*\bkz-t1\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const rawTitle = titleAttrMatch?.[1] || t1Match?.[1] || '';
+    const title = cleanExternalTitle(rawTitle);
+    if (!title || title.length < 3 || !/[\u0600-\u06FF]/.test(title)) continue;
+
+    const isMovie =
+      defaultCategory === 'movie' ||
+      /فيلم/.test(title) ||
+      (parsedUrl ? /movies?\.php/i.test(parsedUrl.pathname) : false);
+    const displayTitle = isMovie ? title : extractSeriesTitleFromEpisode(title) || title;
+
+    const norm = normalizeArabicSearch(displayTitle);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+
+    const imgMatch = inner.match(/<img\b[^>]*?(?:data-src|src)=["']([^"']+)["']/i);
+    let posterUrl: string | undefined;
+    const rawPoster = imgMatch?.[1];
+    if (rawPoster && !/(logo|icon|favicon|avatar)/i.test(rawPoster)) {
+      try {
+        const pu = new URL(rawPoster, baseUrl);
+        if (pu.protocol === 'https:' || pu.protocol === 'http:') {
+          posterUrl = pu.toString();
+        }
+      } catch {
+        posterUrl = undefined;
+      }
+    }
+
+    const dataEpMatch = attrs.match(/\bdata-ep=["'](\d+)["']/i);
+    const bEpMatch = inner.match(/<(?:b|strong)>(\d+)<\/(?:b|strong)>/i);
+    const titleEpMatch = title.match(/(?:الحلقة|الحلقه)\s*(\d+)/);
+    const epNum = Number(dataEpMatch?.[1] || bEpMatch?.[1] || titleEpMatch?.[1] || 1);
+    const durMatch = inner.match(/<i>([\d:]+)<\/i>/i)?.[1];
+
+    results.push(
+      buildScrapedItem({
+        id: `ext-krmze-${isMovie ? 'mov' : 'ep'}-${results.length + 1}`,
+        title: displayTitle,
+        category: isMovie ? 'movie' : 'series',
+        genre: genreLabel || (isMovie ? 'أفلام تركية' : 'دراما تركية'),
+        sourceId: 'krmze',
         posterUrl,
         externalUrl,
         episodeNumber: Number.isFinite(epNum) ? epNum : 1,
@@ -486,7 +716,7 @@ export function parseLarozaaHtml(
 
 /**
  * Safe regex-based HTML extractor for external Arabic streaming directory pages.
- * Delegates to dedicated Krmzi / Larozaa card parsers when matching structure is present.
+ * Delegates to dedicated Krmze / Krmzi / Larozaa card parsers when matching structure is present.
  */
 export function parseExternalHtmlCatalog(
   html: string,
@@ -495,13 +725,18 @@ export function parseExternalHtmlCatalog(
 ): MediaItem[] {
   if (!html || typeof html !== 'string') return [];
 
+  if (sourceId === 'krmze' && html.includes('kz-card')) {
+    const krmzeItems = parseKrmzeHtml(html, baseUrl);
+    if (krmzeItems.length > 0) return krmzeItems;
+  }
+
   if (sourceId === 'krmzi' && html.includes('block-post')) {
     const krmziItems = parseKrmziHtml(html, baseUrl);
     if (krmziItems.length > 0) return krmziItems;
   }
 
-  if (sourceId === 'larozaa' && html.includes('class="thumbnail"')) {
-    const larozaaItems = parseLarozaaHtml(html, baseUrl);
+  if ((sourceId === 'larozaa' || sourceId === 'lazora') && html.includes('class="thumbnail"')) {
+    const larozaaItems = parseLarozaaHtml(html, baseUrl, 'series', undefined, sourceId);
     if (larozaaItems.length > 0) return larozaaItems;
   }
 
@@ -596,7 +831,7 @@ export function extractSeriesTitleFromEpisode(title: string): string {
   return cleanExternalTitle(title)
     .replace(/\s*[-–|]?\s*(?:الحلقة|الحلقه|حلقة|حلقه)\s*\d+.*$/i, '')
     .replace(/\s*[-–|]?\s*(?:الأخيرة|الاخيرة|والأخيرة|والاخيرة)\s*$/i, '')
-    .replace(/\s*مترجم(?:ة)?\s*$/i, '')
+    .replace(/\s*(?:مترجم(?:ة)?|مدبلج(?:ة)?)\s*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -810,7 +1045,223 @@ export function parseKrmziSeriesEpisodes(
 }
 
 /**
- * Extracts ALL episodes of the same series from a Larozaa video.php page (sorted ascending 1..N).
+ * Extracts the series landing page URL from a krmze.org/video.php?vid=... HTML page.
+ */
+export function extractSeriesUrlFromKrmzeVideoHtml(html: string, baseUrl: string): string | null {
+  if (!html || typeof html !== 'string') return null;
+
+  const jsonLdMatch = html.match(
+    /"partOfSeries"\s*:\s*\{[^}]*"url"\s*:\s*"([^"]+)"/i
+  );
+  if (jsonLdMatch?.[1]) {
+    try {
+      const candidate = new URL(jsonLdMatch[1].replace(/\\\//g, '/'), baseUrl);
+      if (
+        (candidate.protocol === 'https:' || candidate.protocol === 'http:') &&
+        !isKrmzeGenreOrNavUrl(candidate)
+      ) {
+        return candidate.toString();
+      }
+    } catch {
+      // fall through to anchor search
+    }
+  }
+
+  const linkRe = /<a\b[^>]*href=["']([^"']*series\.php\?s=[^"']+)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRe.exec(html)) !== null) {
+    try {
+      const candidate = new URL(m[1], baseUrl);
+      if (
+        (candidate.protocol === 'https:' || candidate.protocol === 'http:') &&
+        !isKrmzeGenreOrNavUrl(candidate)
+      ) {
+        return candidate.toString();
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts ALL episodes from a krmze.org/series.php?s=... page (sorted ascending 1..N).
+ */
+export function parseKrmzeSeriesEpisodes(
+  html: string,
+  baseUrl: string,
+  fallbackPoster?: string
+): {
+  seriesTitle?: string;
+  posterUrl?: string;
+  episodes: Episode[];
+} {
+  if (!html || typeof html !== 'string') return { episodes: [] };
+
+  const ogImg = html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1];
+  const h1Raw = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1];
+  const seriesTitle = h1Raw ? cleanExternalTitle(h1Raw) : undefined;
+  const posterUrl = sanitizeMediaUrl(ogImg || fallbackPoster);
+
+  const epStart = html.indexOf('id="episodes"');
+  let epSection = epStart !== -1 ? html.slice(epStart) : html;
+  const endSectionIdx = epSection.indexOf('</section>');
+  if (epStart !== -1 && endSectionIdx !== -1) {
+    epSection = epSection.slice(0, endSectionIdx);
+  }
+
+  const cardPattern = /<a\b([^>]*class=["'][^"']*\bkz-card\b[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi;
+  const byVid = new Map<string, Episode>();
+
+  let match: RegExpExecArray | null;
+  while ((match = cardPattern.exec(epSection)) !== null) {
+    const attrs = match[1];
+    const inner = match[2];
+    const hrefMatch = attrs.match(/\bhref=["']([^"']*video\.php\?vid=([a-zA-Z0-9_-]+)[^"']*)["']/i);
+    if (!hrefMatch) continue;
+
+    let externalUrl: string | undefined;
+    try {
+      const u = new URL(hrefMatch[1], baseUrl);
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        externalUrl = u.toString();
+      }
+    } catch {
+      continue;
+    }
+
+    const vid = hrefMatch[2];
+    if (byVid.has(vid)) continue;
+
+    const titleAttrMatch = attrs.match(/\btitle=["']([^"']+)["']/i);
+    const t1Match = inner.match(/<span\s+class=["'][^"']*\bkz-t1\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const title = cleanExternalTitle(titleAttrMatch?.[1] || t1Match?.[1] || '');
+    if (!title) continue;
+
+    const dataEp = attrs.match(/\bdata-ep=["'](\d+)["']/i)?.[1];
+    const strongEp = inner.match(/<(?:strong|b)>(\d+)<\/(?:strong|b)>/i)?.[1];
+    const number =
+      Number(dataEp || strongEp) || extractEpisodeNumberFromTitle(title, byVid.size + 1);
+    const durLabel = inner.match(/<i>([\d:]+)<\/i>/i)?.[1];
+
+    const imgMatch = inner.match(/<img\b[^>]*?(?:data-src|src)=["']([^"']+)["']/i);
+    let thumb: string | undefined = posterUrl;
+    if (imgMatch?.[1] && !/(logo|icon|favicon)/i.test(imgMatch[1])) {
+      try {
+        const pu = new URL(imgMatch[1], baseUrl);
+        if (pu.protocol === 'https:' || pu.protocol === 'http:') {
+          thumb = pu.toString();
+        }
+      } catch {
+        thumb = posterUrl;
+      }
+    }
+
+    byVid.set(
+      vid,
+      buildEpisodeObject({
+        id: `kz-ep-${vid}`,
+        number,
+        title,
+        durationLabel: durLabel,
+        durationSec: durLabel ? parseDurationLabelToSec(durLabel) : undefined,
+        thumbnail: thumb,
+        externalUrl,
+      })
+    );
+  }
+
+  const episodes = Array.from(byVid.values()).sort((a, b) => a.number - b.number);
+  return { seriesTitle, posterUrl, episodes };
+}
+
+/**
+ * Extracts embed iframe URLs and multi-server tab links (?serv=N) from krmze.org
+ * video pages or wrapper players (vidtube.buzz, w.anaplayer.online/albaplayer, etc.).
+ */
+export function extractKrmzePlayerEmbeds(
+  html: string,
+  baseUrl: string
+): {
+  iframeUrls: string[];
+  serverTabUrls: string[];
+} {
+  if (!html || typeof html !== 'string') {
+    return { iframeUrls: [], serverTabUrls: [] };
+  }
+
+  let baseOriginPath = '';
+  try {
+    const bu = new URL(baseUrl);
+    baseOriginPath = `${bu.origin}${bu.pathname}`;
+  } catch {
+    baseOriginPath = '';
+  }
+
+  const iframeUrls: string[] = [];
+  const seenIframes = new Set<string>();
+  const iframeRe = /<iframe\b[^>]*src=["']([^"']+)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = iframeRe.exec(html)) !== null) {
+    const raw = m[1].startsWith('//') ? `https:${m[1]}` : m[1];
+    const safe = sanitizeMediaUrl(raw);
+    if (!safe || seenIframes.has(safe)) continue;
+    if (/(doubleclick|googlesyndication|googletagmanager|popads|adsterra|youtube-nocookie\.com\/embed)/i.test(safe)) {
+      continue;
+    }
+    if (baseOriginPath && safe.startsWith(baseOriginPath) && /[?&]serv=0\b/i.test(safe)) {
+      continue;
+    }
+    seenIframes.add(safe);
+    iframeUrls.push(safe);
+  }
+
+  const serverTabUrls: string[] = [];
+  const seenTabs = new Set<string>();
+  const tabRe = /<a\b[^>]*href=["']([^"']*[?&]serv=[1-9]\d*[^"']*)["']/gi;
+  while ((m = tabRe.exec(html)) !== null && serverTabUrls.length < 8) {
+    try {
+      const resolved = new URL(m[1], baseUrl).toString();
+      const safe = sanitizeMediaUrl(resolved);
+      if (!safe || seenTabs.has(safe)) continue;
+      seenTabs.add(safe);
+      serverTabUrls.push(safe);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  return { iframeUrls, serverTabUrls };
+}
+
+function extractTrailingSeasonMarker(normalizedRoot: string): string | null {
+  const m = normalizedRoot.match(/(?:\s+|الموسم\s+)(\d+|الاول|الثاني|الثالث|الرابع|الخامس)\s*$/);
+  if (!m) return null;
+  const token = m[1];
+  if (token === 'الاول' || token === '1') return '1';
+  if (token === 'الثاني') return '2';
+  if (token === 'الثالث') return '3';
+  if (token === 'الرابع') return '4';
+  if (token === 'الخامس') return '5';
+  return token;
+}
+
+function isMatchingSeriesRoot(seriesRoot: string, candidateRoot: string): boolean {
+  if (!seriesRoot || !candidateRoot) return false;
+  if (seriesRoot === candidateRoot) return true;
+
+  const expectedSeason = extractTrailingSeasonMarker(seriesRoot);
+  const candidateSeason = extractTrailingSeasonMarker(candidateRoot);
+  // Do not mix Season 1 ("بيت بابا") with Season 2 ("بيت بابا 2")
+  if (expectedSeason !== candidateSeason) return false;
+
+  return candidateRoot.includes(seriesRoot) || seriesRoot.includes(candidateRoot);
+}
+
+/**
+ * Extracts ALL episodes of the same series from a Larozaa / Lazora watch page (sorted ascending 1..N).
  */
 export function parseLarozaaSeriesEpisodes(
   html: string,
@@ -827,22 +1278,26 @@ export function parseLarozaaSeriesEpisodes(
   const posterUrl = sanitizeMediaUrl(ogImg);
   const seriesRoot = normalizeArabicSearch(extractSeriesTitleFromEpisode(currentTitle));
 
-  const linkPattern =
-    /<a\b[^>]*href=["']([^"']*video\.php\?vid=([a-zA-Z0-9]+))["'][^>]*title=["']([^"']+)["'][^>]*>/gi;
-  const byVid = new Map<string, Episode>();
+  const anchorPattern = /<a\b([^>]*?(?:video|watch)\.php\?vid=[a-zA-Z0-9_-]+[^>]*)>/gi;
+  const byNumber = new Map<number, { episode: Episode; exactMatch: boolean }>();
+  const seenVids = new Set<string>();
 
   let match: RegExpExecArray | null;
-  while ((match = linkPattern.exec(html)) !== null) {
-    const rawHref = match[1];
-    const vid = match[2];
-    const rawTitle = cleanExternalTitle(match[3]);
-    if (!rawTitle || byVid.has(vid)) continue;
+  while ((match = anchorPattern.exec(html)) !== null) {
+    const attrs = match[1];
+    const hrefMatch = attrs.match(/\bhref=["']([^"']*(?:video|watch)\.php\?vid=([a-zA-Z0-9_-]+)[^"']*)["']/i);
+    if (!hrefMatch) continue;
+    const rawHref = hrefMatch[1];
+    const vid = hrefMatch[2];
+    if (seenVids.has(vid)) continue;
 
-    if (seriesRoot.length >= 4) {
-      const candidateRoot = normalizeArabicSearch(extractSeriesTitleFromEpisode(rawTitle));
-      if (!candidateRoot.includes(seriesRoot) && !seriesRoot.includes(candidateRoot)) {
-        continue;
-      }
+    const titleMatch = attrs.match(/\btitle=["']([^"']+)["']/i);
+    const rawTitle = cleanExternalTitle(titleMatch?.[1] || '');
+    if (!rawTitle) continue;
+
+    const candidateRoot = normalizeArabicSearch(extractSeriesTitleFromEpisode(rawTitle));
+    if (seriesRoot.length >= 4 && !isMatchingSeriesRoot(seriesRoot, candidateRoot)) {
+      continue;
     }
 
     let resolvedUrl: string | undefined;
@@ -855,42 +1310,53 @@ export function parseLarozaaSeriesEpisodes(
       continue;
     }
 
-    const epNum = extractEpisodeNumberFromTitle(rawTitle, byVid.size + 1);
-    byVid.set(
-      vid,
-      buildEpisodeObject({
-        id: `l-ep-${vid}`,
-        number: epNum,
-        title: rawTitle,
-        thumbnail: posterUrl,
-        externalUrl: resolvedUrl,
-      })
-    );
+    seenVids.add(vid);
+    const epNum = extractEpisodeNumberFromTitle(rawTitle, byNumber.size + 1);
+    const exactMatch = candidateRoot === seriesRoot;
+    const existing = byNumber.get(epNum);
+    if (!existing || (!existing.exactMatch && exactMatch)) {
+      byNumber.set(epNum, {
+        exactMatch,
+        episode: buildEpisodeObject({
+          id: `l-ep-${vid}`,
+          number: epNum,
+          title: rawTitle,
+          thumbnail: posterUrl,
+          externalUrl: resolvedUrl,
+        }),
+      });
+    }
   }
 
-  // Ensure the currently viewed episode is always present in the list
+  // Ensure the currently viewed episode is present ONLY if it is actually an episode URL
+  // (avoid adding a series-hub title without an episode number as a phantom episode N+1)
   if (currentUrl) {
     try {
       const vid = new URL(currentUrl).searchParams.get('vid');
-      if (vid && !byVid.has(vid)) {
-        const epNum = extractEpisodeNumberFromTitle(currentTitle, byVid.size + 1);
-        byVid.set(
-          vid,
-          buildEpisodeObject({
-            id: `l-ep-${vid}`,
-            number: epNum,
-            title: cleanExternalTitle(currentTitle),
-            thumbnail: posterUrl,
-            externalUrl: currentUrl,
-          })
-        );
+      const hasExplicitEp = /(?:الحلقة|الحلقه|حلقة|حلقه)\s*\d+/i.test(currentTitle);
+      if (vid && !seenVids.has(vid) && (hasExplicitEp || byNumber.size === 0)) {
+        const epNum = extractEpisodeNumberFromTitle(currentTitle, byNumber.size + 1);
+        if (!byNumber.has(epNum)) {
+          byNumber.set(epNum, {
+            exactMatch: true,
+            episode: buildEpisodeObject({
+              id: `l-ep-${vid}`,
+              number: epNum,
+              title: cleanExternalTitle(currentTitle),
+              thumbnail: posterUrl,
+              externalUrl: currentUrl,
+            }),
+          });
+        }
       }
     } catch {
       // ignore invalid currentUrl
     }
   }
 
-  const episodes = Array.from(byVid.values()).sort((a, b) => a.number - b.number);
+  const episodes = Array.from(byNumber.values())
+    .map((entry) => entry.episode)
+    .sort((a, b) => a.number - b.number);
   return { posterUrl, episodes };
 }
 
@@ -1023,30 +1489,148 @@ export function extractDirectStreamUrl(
   return null;
 }
 
+function canonicalDedupKey(item: MediaItem): string {
+  const base =
+    item.category === 'series'
+      ? extractSeriesTitleFromEpisode(item.title) || item.title
+      : cleanExternalTitle(item.title);
+  const stripped = normalizeArabicSearch(base)
+    .replace(/^(?:مسلسل|فيلم)\s+/, '')
+    .replace(/\s*(?:مترجم|مترجمه|مدبلج|مدبلجه|كامل|اون لاين|hd|4k)+\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${item.category}:${stripped || normalizeArabicSearch(base)}`;
+}
+
+function collectDistinctAlternateUrls(
+  primaryUrl: string | undefined,
+  ...items: MediaItem[]
+): string[] | undefined {
+  const seenHosts = new Set<string>();
+  const seenUrls = new Set<string>();
+  if (primaryUrl) {
+    seenUrls.add(primaryUrl);
+    try {
+      seenHosts.add(new URL(primaryUrl).hostname);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  const alts: string[] = [];
+  for (const it of items) {
+    const candidates = [it.externalUrl, ...(it.alternateUrls || [])];
+    for (const u of candidates) {
+      if (!u || seenUrls.has(u)) continue;
+      let host = '';
+      try {
+        host = new URL(u).hostname;
+      } catch {
+        continue;
+      }
+      if (seenHosts.has(host)) continue;
+      seenUrls.add(u);
+      seenHosts.add(host);
+      alts.push(u);
+      if (alts.length >= 4) return alts;
+    }
+  }
+  return alts.length > 0 ? alts : undefined;
+}
+
+const EPISODE_SOURCE_PRIORITY: Record<SourceId, number> = {
+  krmze: 4,
+  lazora: 3,
+  krmzi: 2,
+  larozaa: 1,
+};
+
 /**
- * Deduplicates series cards across multiple pages/categories by normalized series title,
- * keeping each series represented once with a clean series name.
+ * Merges episode lists fetched across multiple sources for the same series into a complete 1..N list,
+ * preferring sources with faster native HLS playback when the same episode number appears in multiple providers.
+ */
+export function mergeEpisodesAcrossSources(
+  lists: Array<{ source: SourceId; episodes: Episode[] }>
+): Episode[] {
+  const byNumber = new Map<number, { priority: number; episode: Episode }>();
+
+  for (const list of lists) {
+    const priority = EPISODE_SOURCE_PRIORITY[list.source] ?? 0;
+    for (const ep of list.episodes) {
+      if (!ep || !Number.isFinite(ep.number)) continue;
+      const existing = byNumber.get(ep.number);
+      if (!existing || priority > existing.priority) {
+        byNumber.set(ep.number, { priority, episode: ep });
+      }
+    }
+  }
+
+  return Array.from(byNumber.values())
+    .map((entry) => entry.episode)
+    .sort((a, b) => a.number - b.number);
+}
+
+/**
+ * Deduplicates series & movie cards across multiple pages/sources by canonical Arabic title,
+ * merging the richest metadata (real poster priority, max latestEpisodeNumber, alternateUrls, and multi-source viewsScore boost).
  */
 export function deduplicateCatalogSeries(items: MediaItem[]): MediaItem[] {
-  const seen = new Set<string>();
-  const out: MediaItem[] = [];
+  const byKey = new Map<string, MediaItem>();
 
   for (const item of items) {
     const cleanTitle =
       item.category === 'series'
         ? extractSeriesTitleFromEpisode(item.title) || item.title
         : item.title;
-    const key = `${item.category}:${normalizeArabicSearch(cleanTitle)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(
+    const normalizedItem: MediaItem =
       item.category === 'series' && cleanTitle !== item.title
         ? { ...item, title: cleanTitle }
-        : item
+        : item;
+
+    const key = canonicalDedupKey(normalizedItem);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, normalizedItem);
+      continue;
+    }
+
+    const bestPoster = existing.posterUrl || normalizedItem.posterUrl;
+    const bestBackdrop = existing.backdropUrl || normalizedItem.backdropUrl || bestPoster;
+    const bestEpisodeNum = Math.max(
+      existing.latestEpisodeNumber ?? 0,
+      normalizedItem.latestEpisodeNumber ?? 0
     );
+    const preferIncomingSource =
+      (!existing.posterUrl && Boolean(normalizedItem.posterUrl)) ||
+      (normalizedItem.source === 'krmze' && existing.source !== 'krmze');
+
+    const primary = preferIncomingSource ? normalizedItem : existing;
+    const secondary = preferIncomingSource ? existing : normalizedItem;
+    const alternateUrls = collectDistinctAlternateUrls(primary.externalUrl, primary, secondary);
+
+    byKey.set(key, {
+      ...primary,
+      posterUrl: bestPoster,
+      backdropUrl: bestBackdrop,
+      alternateUrls,
+      latestEpisodeNumber:
+        bestEpisodeNum > 0 ? bestEpisodeNum : primary.latestEpisodeNumber,
+      hasNewEpisode: Boolean(existing.hasNewEpisode || normalizedItem.hasNewEpisode),
+      isTrending: Boolean(existing.isTrending || normalizedItem.isTrending),
+      viewsScore: Math.min(100, Math.max(existing.viewsScore, normalizedItem.viewsScore) + 3),
+      rating: Math.max(existing.rating, normalizedItem.rating),
+      description:
+        primary.description.length >= secondary.description.length
+          ? primary.description
+          : secondary.description,
+      seasons:
+        primary.seasons[0]?.episodes.length >= secondary.seasons[0]?.episodes.length
+          ? primary.seasons
+          : secondary.seasons,
+    });
   }
 
-  return out;
+  return Array.from(byKey.values());
 }
 
 /**
@@ -1111,7 +1695,7 @@ export function shouldResumeFromTime(savedTimeSec: number, durationSec: number):
 }
 
 /**
- * Returns top instant live search matches across title, genre, and cast.
+ * Returns top instant live search matches ranked by multi-token Arabic relevance.
  */
 export function getQuickSearchResults(
   items: MediaItem[],
@@ -1123,17 +1707,9 @@ export function getQuickSearchResults(
 
   const scored: { item: MediaItem; rank: number }[] = [];
   for (const item of items) {
-    const titleNorm = normalizeArabicSearch(item.title);
-    const metaNorm = normalizeArabicSearch(
-      `${item.genre} ${item.cast.map((c) => c.name).join(' ')}`
-    );
-
-    if (titleNorm.startsWith(norm)) {
-      scored.push({ item, rank: 300 + item.viewsScore });
-    } else if (titleNorm.includes(norm)) {
-      scored.push({ item, rank: 200 + item.viewsScore });
-    } else if (metaNorm.includes(norm)) {
-      scored.push({ item, rank: 100 + item.viewsScore });
+    const rank = scoreArabicRelevance(item, norm);
+    if (rank > 0) {
+      scored.push({ item, rank });
     }
   }
 
@@ -1176,23 +1752,223 @@ export function buildEpisodeRanges(
 }
 
 /**
- * Picks up to `maxItems` similar series/movies matching category & genre.
+ * Picks up to `maxItems` similar series/movies using category, genre, title keyword overlap,
+ * and rating/year proximity.
  */
 export function getRelatedItems(
   catalog: MediaItem[],
   currentItem: MediaItem,
   maxItems = 5
 ): MediaItem[] {
+  const currentTokens = new Set(extractSearchTokens(currentItem.title));
   const candidates = catalog.filter((i) => i.id !== currentItem.id);
   const scored = candidates.map((cand) => {
-    let score = cand.viewsScore * 0.1;
+    let score = cand.viewsScore * 0.12 + cand.rating * 1.5;
     if (cand.category === currentItem.category) score += 50;
-    if (cand.genre === currentItem.genre) score += 35;
+    if (cand.genre === currentItem.genre) score += 40;
     if (cand.posterUrl) score += 10;
+    if (Math.abs(cand.year - currentItem.year) <= 1) score += 6;
+
+    if (currentTokens.size > 0) {
+      const candTokens = extractSearchTokens(cand.title);
+      let overlap = 0;
+      for (const tok of candTokens) {
+        if (currentTokens.has(tok)) overlap += 1;
+      }
+      score += overlap * 18;
+    }
+
     return { cand, score };
   });
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, maxItems).map((s) => s.cand);
+}
+
+/**
+ * Personalized recommendation engine driven by watchProgress recency + completion
+ * and favorite series/movies affinity across genre, category, and title keywords.
+ */
+export function computePersonalizedRecommendations(
+  catalog: MediaItem[],
+  watchProgress: WatchProgressEntry[],
+  favoriteIds: string[],
+  maxItems = 10
+): MediaItem[] {
+  const vodCatalog = catalog.filter((i) => i.category === 'series' || i.category === 'movie');
+  if (vodCatalog.length === 0) return [];
+
+  const watchedIds = new Set(watchProgress.map((w) => w.itemId));
+  const favSet = new Set(favoriteIds);
+  const byId = new Map(vodCatalog.map((i) => [i.id, i]));
+
+  const genreWeights = new Map<string, number>();
+  const categoryWeights = new Map<string, number>();
+  const tokenWeights = new Map<string, number>();
+
+  const addSignal = (item: MediaItem, weight: number) => {
+    genreWeights.set(item.genre, (genreWeights.get(item.genre) ?? 0) + weight);
+    categoryWeights.set(item.category, (categoryWeights.get(item.category) ?? 0) + weight * 0.6);
+    for (const tok of extractSearchTokens(item.title)) {
+      tokenWeights.set(tok, (tokenWeights.get(tok) ?? 0) + weight * 0.5);
+    }
+  };
+
+  for (const favId of favSet) {
+    const item = byId.get(favId);
+    if (item) addSignal(item, 4);
+  }
+
+  const now = Date.now();
+  for (const entry of watchProgress) {
+    const item = byId.get(entry.itemId);
+    if (!item) continue;
+    const daysAgo = Math.max(0, (now - (entry.updatedAt || now)) / 86_400_000);
+    const recencyBoost = daysAgo < 3 ? 3 : daysAgo < 14 ? 2 : 1;
+    const pct = calculateProgressPercent(entry.currentTimeSec, entry.durationSec);
+    const completionBoost = pct >= 25 ? 1.5 : 1;
+    addSignal(item, recencyBoost * completionBoost);
+  }
+
+  const hasSignals = genreWeights.size > 0;
+  const candidates = vodCatalog.filter((item) => !watchedIds.has(item.id));
+  const pool = candidates.length >= maxItems ? candidates : vodCatalog;
+
+  const scored = pool.map((item) => {
+    let score = item.viewsScore * 0.4 + item.rating * 3 + (item.isTrending ? 12 : 0);
+    if (item.posterUrl) score += 8;
+    if (item.hasNewEpisode) score += 10;
+
+    if (hasSignals) {
+      score += (genreWeights.get(item.genre) ?? 0) * 18;
+      score += (categoryWeights.get(item.category) ?? 0) * 10;
+      for (const tok of extractSearchTokens(item.title)) {
+        score += (tokenWeights.get(tok) ?? 0) * 14;
+      }
+    }
+
+    return { item, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  // Enforce gentle genre diversity (at most 4 items from a single genre) so "مقترح لك" stays varied
+  const selected: MediaItem[] = [];
+  const genreCap = new Map<string, number>();
+  for (const entry of scored) {
+    const count = genreCap.get(entry.item.genre) ?? 0;
+    if (hasSignals && count >= 4 && selected.length < maxItems) continue;
+    selected.push(entry.item);
+    genreCap.set(entry.item.genre, count + 1);
+    if (selected.length >= maxItems) break;
+  }
+
+  if (selected.length < maxItems) {
+    const usedIds = new Set(selected.map((s) => s.id));
+    for (const entry of scored) {
+      if (usedIds.has(entry.item.id)) continue;
+      selected.push(entry.item);
+      usedIds.add(entry.item.id);
+      if (selected.length >= maxItems) break;
+    }
+  }
+
+  return selected;
+}
+
+export interface CategoryListGroup {
+  id: string;
+  title: string;
+  category: 'series' | 'movie';
+  genre: string;
+  items: MediaItem[];
+}
+
+const SERIES_GENRE_DISPLAY_MAP: Record<string, string> = {
+  'دراما هندية': 'المسلسلات الهندية',
+  هندية: 'المسلسلات الهندية',
+  'دراما تركية': 'المسلسلات التركية',
+  'دراما عربية': 'المسلسلات العربية',
+  'مسلسلات رمضان': 'مسلسلات رمضان',
+  'دراما أجنبية': 'المسلسلات الأجنبية',
+  أجنبية: 'المسلسلات الأجنبية',
+  'دراما آسيوية': 'المسلسلات الآسيوية',
+  آسيوية: 'المسلسلات الآسيوية',
+  'أنمي وكرتون': 'الأنمي والكرتون',
+  أنمي: 'الأنمي والكرتون',
+  'دراما اجتماعية': 'الدراما الاجتماعية',
+};
+
+const MOVIE_GENRE_DISPLAY_MAP: Record<string, string> = {
+  'أفلام عربية': 'الأفلام العربية',
+  'أفلام أجنبية': 'الأفلام الأجنبية',
+  'أفلام هندية': 'الأفلام الهندية',
+  'أفلام تركية': 'الأفلام التركية',
+  أفلام: 'أفلام متنوعة',
+};
+
+const CATEGORY_GROUP_PRIORITY = [
+  'المسلسلات الهندية',
+  'المسلسلات التركية',
+  'المسلسلات العربية',
+  'مسلسلات رمضان',
+  'المسلسلات الأجنبية',
+  'المسلسلات الآسيوية',
+  'الأنمي والكرتون',
+  'الأفلام العربية',
+  'الأفلام الأجنبية',
+  'الأفلام الهندية',
+  'الأفلام التركية',
+  'أفلام متنوعة',
+];
+
+export function getCategoryDisplayLabel(
+  category: MediaItem['category'],
+  rawGenre: string
+): string {
+  const g = rawGenre.trim();
+  if (category === 'movie') {
+    return MOVIE_GENRE_DISPLAY_MAP[g] || g || 'أفلام متنوعة';
+  }
+  return SERIES_GENRE_DISPLAY_MAP[g] || g || 'مسلسلات متنوعة';
+}
+
+/**
+ * Groups series & movies into clean standalone category lists ordered consistently
+ * so every classification (Indian, Turkish, Arabic, Foreign, Asian, Anime, Movies...)
+ * renders in its own collapsible list.
+ */
+export function groupCatalogByCategoryLists(items: MediaItem[]): CategoryListGroup[] {
+  const groups = new Map<string, CategoryListGroup>();
+
+  for (const item of items) {
+    if (item.category !== 'series' && item.category !== 'movie') continue;
+    const title = getCategoryDisplayLabel(item.category, item.genre);
+    const key = `${item.category}:${title}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(item);
+    } else {
+      groups.set(key, {
+        id: key,
+        title,
+        category: item.category,
+        genre: item.genre,
+        items: [item],
+      });
+    }
+  }
+
+  const ordered = Array.from(groups.values());
+  ordered.sort((a, b) => {
+    const idxA = CATEGORY_GROUP_PRIORITY.indexOf(a.title);
+    const idxB = CATEGORY_GROUP_PRIORITY.indexOf(b.title);
+    const rankA = idxA === -1 ? 99 : idxA;
+    const rankB = idxB === -1 ? 99 : idxB;
+    if (rankA !== rankB) return rankA - rankB;
+    return b.items.length - a.items.length;
+  });
+
+  return ordered;
 }
 
 

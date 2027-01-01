@@ -1,9 +1,20 @@
-import { useMemo, useState } from 'react';
-import { Globe, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  Globe,
+  Layers,
+  LayoutGrid,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { MediaCard } from './MediaCard';
+import { PosterArtwork } from './PosterArtwork';
 import {
   calculateProgressPercent,
   filterAndSortCatalog,
+  getCategoryDisplayLabel,
+  groupCatalogByCategoryLists,
   normalizeArabicSearch,
   toArabicDigits,
 } from '../utils/catalogLogic';
@@ -15,15 +26,16 @@ interface SectionViewProps {
   watchProgress: WatchProgressEntry[];
   updatedFavoriteIds: Set<string>;
   searchQuery: string;
+  initialGenre?: string;
   onOpenDetail: (itemId: string) => void;
   onPlayItem?: (item: MediaItem) => void;
   onClearSearch: () => void;
 }
 
 const SECTION_TITLES: Record<Exclude<SectionId, 'home'>, { title: string; subtitle: string }> = {
-  series: { title: 'المسلسلات', subtitle: 'أحدث المسلسلات العربية والدراما الاجتماعية والتشويق' },
-  movies: { title: 'الأفلام', subtitle: 'أفلام سينمائية عربية ومترجمة للمشاهدة المباشرة' },
-  live: { title: 'البث المباشر', subtitle: 'قنوات البث الحي العربية والعالمية على مدار الساعة' },
+  series: { title: 'المسلسلات', subtitle: 'أحدث المسلسلات العربية والتركية والهندية والآسيوية والأجنبية' },
+  movies: { title: 'الأفلام', subtitle: 'أفلام سينمائية عربية وهندية وأجنبية للمشاهدة المباشرة' },
+  live: { title: 'التلفاز', subtitle: 'قنوات التلفاز المباشرة العربية والعالمية على مدار الساعة' },
   trending: { title: 'الأكثر مشاهدة', subtitle: 'الأعمال الأعلى تقييماً ومتابعة في شاشتي' },
   continue: { title: 'متابعة المشاهدة', subtitle: 'استأنف مشاهدة أعمالك من حيث توقفت' },
   sports: { title: 'رياضة', subtitle: 'تغطية مباشرة للمباريات والملخصات الأسبوعية' },
@@ -36,18 +48,30 @@ export function SectionView({
   watchProgress,
   updatedFavoriteIds,
   searchQuery,
+  initialGenre,
   onOpenDetail,
   onPlayItem,
   onClearSearch,
 }: SectionViewProps) {
-  const [genre, setGenre] = useState<string>('الكل');
+  const [genre, setGenre] = useState<string>(initialGenre || 'الكل');
   const [year, setYear] = useState<string>('الكل');
   const [country, setCountry] = useState<string>('الكل');
   const [localChannelQuery, setLocalChannelQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<'trending' | 'rating' | 'newest'>('trending');
   const [visibleCount, setVisibleCount] = useState<number>(40);
+  const [groupedMode, setGroupedMode] = useState<boolean>(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setGenre(initialGenre || 'الكل');
+    setYear('الكل');
+    setCountry('الكل');
+    setVisibleCount(40);
+    setGroupedMode(false);
+  }, [section, initialGenre]);
 
   const isLiveSection = section === 'live';
+  const supportsGroupedLists = section === 'series' || section === 'movies';
 
   const progressMap = useMemo(
     () => new Map(watchProgress.map((p) => [p.itemId, p])),
@@ -133,7 +157,17 @@ export function SectionView({
     setLocalChannelQuery('');
     setSortBy('trending');
     setVisibleCount(40);
+    setGroupedMode(false);
     if (section === 'search') onClearSearch();
+  };
+
+  const categoryGroups = useMemo(
+    () => (supportsGroupedLists ? groupCatalogByCategoryLists(filtered) : []),
+    [filtered, supportsGroupedLists]
+  );
+
+  const toggleGroup = (id: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   return (
@@ -171,31 +205,56 @@ export function SectionView({
             />
           </div>
         ) : (
-          <div
-            role="group"
-            aria-label="ترتيب النتائج"
-            className="inline-flex items-center gap-1 p-1 rounded-xl surface-panel self-start"
-          >
-            {(
-              [
-                { id: 'trending', label: 'الأكثر مشاهدة' },
-                { id: 'rating', label: 'الأعلى تقييماً' },
-                { id: 'newest', label: 'الأحدث' },
-              ] as const
-            ).map((opt) => (
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            {supportsGroupedLists && genre === 'الكل' && (
               <button
-                key={opt.id}
                 type="button"
-                onClick={() => setSortBy(opt.id)}
-                className={`tv-focus px-3 py-1.5 rounded-lg text-xs lg:text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                  sortBy === opt.id
-                    ? 'accent-bg'
-                    : 'text-muted hover:text-ink'
+                onClick={() => setGroupedMode((v) => !v)}
+                className={`tv-focus inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs lg:text-sm font-semibold border cursor-pointer transition-colors ${
+                  groupedMode
+                    ? 'accent-bg border-transparent'
+                    : 'surface-panel text-muted hover:text-ink'
                 }`}
               >
-                {opt.label}
+                {groupedMode ? (
+                  <>
+                    <LayoutGrid className="w-4 h-4" aria-hidden="true" />
+                    <span>عرض الشبكة</span>
+                  </>
+                ) : (
+                  <>
+                    <Layers className="w-4 h-4 accent-text" aria-hidden="true" />
+                    <span>قوائم التصنيفات</span>
+                  </>
+                )}
               </button>
-            ))}
+            )}
+            <div
+              role="group"
+              aria-label="ترتيب النتائج"
+              className="inline-flex items-center gap-1 p-1 rounded-xl surface-panel"
+            >
+              {(
+                [
+                  { id: 'trending', label: 'الأكثر مشاهدة' },
+                  { id: 'rating', label: 'الأعلى تقييماً' },
+                  { id: 'newest', label: 'الأحدث' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSortBy(opt.id)}
+                  className={`tv-focus px-3 py-1.5 rounded-lg text-xs lg:text-sm font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                    sortBy === opt.id
+                      ? 'accent-bg'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -207,23 +266,30 @@ export function SectionView({
             <SlidersHorizontal className="w-3.5 h-3.5 accent-text" aria-hidden="true" />
             <span>التصنيف:</span>
           </span>
-          {genres.map((g) => (
-            <button
-              key={g}
-              type="button"
-              onClick={() => {
-                setGenre(g);
-                setVisibleCount(40);
-              }}
-              className={`tv-focus px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 border cursor-pointer transition-colors ${
-                genre === g
-                  ? 'accent-bg border-transparent'
-                  : 'surface-elevated text-muted hover:text-ink'
-              }`}
-            >
-              {g}
-            </button>
-          ))}
+          {genres.map((g) => {
+            const label =
+              g === 'الكل' || !supportsGroupedLists
+                ? g
+                : getCategoryDisplayLabel(section === 'movies' ? 'movie' : 'series', g);
+            return (
+              <button
+                key={g}
+                type="button"
+                onClick={() => {
+                  setGenre(g);
+                  setGroupedMode(false);
+                  setVisibleCount(40);
+                }}
+                className={`tv-focus px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 border cursor-pointer transition-colors ${
+                  genre === g
+                    ? 'accent-bg border-transparent'
+                    : 'surface-elevated text-muted hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         {isLiveSection && countries.length > 1 ? (
@@ -273,7 +339,7 @@ export function SectionView({
         )}
       </div>
 
-      {/* Results Grid or Empty State */}
+      {/* Results Grid, Collapsible Category Lists, or Empty State */}
       {filtered.length === 0 ? (
         <div className="surface-panel rounded-2xl p-12 text-center flex flex-col items-center gap-4">
           <h2 className="text-xl font-bold text-ink">لا توجد نتائج مطابقة للفلتر</h2>
@@ -288,6 +354,79 @@ export function SectionView({
             <RotateCcw className="w-4 h-4" aria-hidden="true" />
             <span>إعادة ضبط الفلاتر</span>
           </button>
+        </div>
+      ) : groupedMode && categoryGroups.length > 0 ? (
+        <div className="flex flex-col gap-3 pb-8">
+          {categoryGroups.map((group) => {
+            const isOpen = Boolean(expandedGroups[group.id]);
+            return (
+              <div
+                key={group.id}
+                className="surface-panel rounded-2xl overflow-hidden border border-line transition-colors"
+              >
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => toggleGroup(group.id)}
+                  className="tv-focus w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-right hover:bg-white/[0.03] cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex -space-x-2 space-x-reverse shrink-0" aria-hidden="true">
+                      {group.items.slice(0, 3).map((preview) => (
+                        <div
+                          key={preview.id}
+                          className="w-8 h-11 rounded-lg overflow-hidden border border-white/15 bg-[#090F15] relative"
+                        >
+                          <PosterArtwork
+                            src={preview.posterUrl}
+                            alt=""
+                            theme={preview.posterTheme}
+                            className="w-full h-full"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-col min-w-0">
+                      <span className="font-headline text-base sm:text-lg font-bold text-ink truncate">
+                        {group.title}
+                      </span>
+                      <span className="text-xs text-muted tabular-nums">
+                        {toArabicDigits(group.items.length)} عمل —{' '}
+                        {isOpen ? 'اضغط للإغلاق' : 'اضغط للعرض'}
+                      </span>
+                    </div>
+                  </div>
+                  <span className="w-9 h-9 rounded-full surface-elevated flex items-center justify-center shrink-0">
+                    <ChevronDown
+                      className={`w-4 h-4 accent-text transition-transform duration-200 ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </span>
+                </button>
+                {isOpen && (
+                  <div className="p-4 pt-2 border-t border-line grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
+                    {group.items.map((item) => {
+                      const saved = progressMap.get(item.id);
+                      const percent = saved
+                        ? calculateProgressPercent(saved.currentTimeSec, saved.durationSec)
+                        : 0;
+                      return (
+                        <MediaCard
+                          key={item.id}
+                          item={item}
+                          progressPercent={percent}
+                          isFavoriteUpdated={updatedFavoriteIds.has(item.id)}
+                          onOpen={(id) => onOpenDetail(id)}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="flex flex-col gap-6 pb-8">

@@ -10,7 +10,7 @@ export type SectionId =
 
 export type ScreenId =
   | { type: 'home' }
-  | { type: 'section'; section: Exclude<SectionId, 'home'> }
+  | { type: 'section'; section: Exclude<SectionId, 'home'>; initialGenre?: string }
   | { type: 'detail'; itemId: string; seasonNumber?: number; episodeId?: string }
   | { type: 'settings' }
   | { type: 'admin' };
@@ -19,7 +19,7 @@ export type ThemeModeId = 'night' | 'day';
 
 export type FontFamilyId = 'cairo' | 'tajawal';
 
-export type SourceId = 'krmzi' | 'larozaa';
+export type SourceId = 'krmze' | 'krmzi' | 'lazora' | 'larozaa';
 
 export type DataSourceMode = 'hybrid' | 'mock' | 'live';
 
@@ -113,6 +113,7 @@ export interface MediaItem {
   hasNewEpisode?: boolean;
   source: SourceId;
   externalUrl?: string;
+  alternateUrls?: string[];
   seasons: Season[];
   cast: CastMember[];
 }

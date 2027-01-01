@@ -93,7 +93,12 @@ async function startServer() {
 
   app.get('/api/series/episodes', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    const result = await getSeriesEpisodesPayload(rawUrl);
+    const rawAlts = Array.isArray(req.query.alt)
+      ? req.query.alt.filter((v): v is string => typeof v === 'string')
+      : typeof req.query.alt === 'string'
+        ? [req.query.alt]
+        : [];
+    const result = await getSeriesEpisodesPayload(rawUrl, rawAlts);
     res.status(result.status).json(result.body);
   });
 

@@ -43,7 +43,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tvMode: 'auto',
   dataSourceMode: 'live',
   activeSources: {
+    krmze: true,
     krmzi: true,
+    lazora: true,
     larozaa: true,
   },
 };

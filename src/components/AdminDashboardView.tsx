@@ -796,7 +796,7 @@ export function AdminDashboardView({
                   [
                     { id: 'series', label: 'المسلسلات', count: catalogStats.series, icon: Clapperboard },
                     { id: 'movies', label: 'الأفلام', count: catalogStats.movies, icon: Film },
-                    { id: 'live', label: 'البث المباشر', count: catalogStats.live, icon: Radio },
+                    { id: 'live', label: 'التلفاز', count: catalogStats.live, icon: Radio },
                     { id: 'sports', label: 'الرياضة', count: catalogStats.sports, icon: Trophy },
                   ] as const
                 ).map((entry) => {

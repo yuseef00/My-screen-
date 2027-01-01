@@ -3,6 +3,7 @@ import {
   applyApiCorsHeaders,
   getSeriesEpisodesPayload,
   readQueryParam,
+  readQueryParams,
   sendJson,
 } from '../../lib/catalogBackend.js';
 
@@ -10,6 +11,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (applyApiCorsHeaders(req, res)) return;
 
   const rawUrl = readQueryParam(req, 'url');
-  const result = await getSeriesEpisodesPayload(rawUrl);
+  const altUrls = readQueryParams(req, 'alt');
+  const result = await getSeriesEpisodesPayload(rawUrl, altUrls);
   sendJson(res, result.status, result.body);
 }

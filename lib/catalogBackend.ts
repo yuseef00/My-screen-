@@ -4,7 +4,12 @@ import {
   decodeKrmziPostServers,
   deduplicateCatalogSeries,
   extractDirectStreamUrl,
+  extractKrmzePlayerEmbeds,
   extractSeriesTitleFromEpisode,
+  extractSeriesUrlFromKrmzeVideoHtml,
+  mergeEpisodesAcrossSources,
+  parseKrmzeHtml,
+  parseKrmzeSeriesEpisodes,
   parseKrmziHtml,
   parseKrmziSeriesEpisodes,
   parseLarozaaHtml,
@@ -23,7 +28,7 @@ import type { Episode, MediaItem, PlaybackServer, SourceId } from '../src/types/
 
 export { toArabicDigits };
 
-const ALLOWED_HOSTS = new Set(['krmzi.org', 'larozaa-tv.website']);
+const ALLOWED_HOSTS = new Set(['krmze.org', 'krmzi.org', 'lazora1.beauty', 'larozaa-tv.website']);
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -40,6 +45,18 @@ interface SourceFeedConfig {
 }
 
 export const ALLOWED_SOURCES: Record<SourceId, SourceFeedConfig> = {
+  krmze: {
+    label: 'مكتبة الدراما التركية',
+    host: 'krmze.org',
+    feeds: [
+      { url: 'https://krmze.org/', category: 'series', genre: 'دراما تركية' },
+      { url: 'https://krmze.org/episodes.php', category: 'series', genre: 'دراما تركية' },
+      { url: 'https://krmze.org/episodes.php?page=2', category: 'series', genre: 'دراما تركية' },
+      { url: 'https://krmze.org/episodes.php?page=3', category: 'series', genre: 'دراما تركية' },
+      { url: 'https://krmze.org/series.php', category: 'series', genre: 'دراما تركية' },
+      { url: 'https://krmze.org/movies.php', category: 'movie', genre: 'أفلام تركية' },
+    ],
+  },
   krmzi: {
     label: 'مكتبة الدراما',
     host: 'krmzi.org',
@@ -52,30 +69,31 @@ export const ALLOWED_SOURCES: Record<SourceId, SourceFeedConfig> = {
       { url: 'https://krmzi.org/series-list/page/5/', category: 'series', genre: 'دراما تركية' },
     ],
   },
+  lazora: {
+    label: 'مكتبة الترفيه الشاملة',
+    host: 'lazora1.beauty',
+    feeds: [
+      { url: 'https://lazora1.beauty/category.php?cat=turkish-series', category: 'series', genre: 'دراما تركية' },
+      { url: 'https://lazora1.beauty/category.php?cat=foreign-tv-series', category: 'series', genre: 'دراما أجنبية' },
+      { url: 'https://lazora1.beauty/category.php?cat=asian-dramas', category: 'series', genre: 'دراما آسيوية' },
+      { url: 'https://lazora1.beauty/category.php?cat=arabic-tv-series', category: 'series', genre: 'دراما عربية' },
+      { url: 'https://lazora1.beauty/category.php?cat=indian-movies', category: 'movie', genre: 'أفلام هندية' },
+      { url: 'https://lazora1.beauty/category.php?cat=foreign-films', category: 'movie', genre: 'أفلام أجنبية' },
+      { url: 'https://lazora1.beauty/category.php?cat=arabic-movies', category: 'movie', genre: 'أفلام عربية' },
+      { url: 'https://lazora1.beauty/main', category: 'series', genre: 'دراما عربية' },
+      { url: 'https://lazora1.beauty/episodes.php', category: 'series', genre: 'دراما عربية' },
+      { url: 'https://lazora1.beauty/all-series.php', category: 'series', genre: 'دراما عربية' },
+      { url: 'https://lazora1.beauty/movies.php', category: 'movie', genre: 'أفلام' },
+    ],
+  },
   larozaa: {
     label: 'مكتبة المسلسلات والأفلام',
     host: 'larozaa-tv.website',
     feeds: [
-      { url: 'https://larozaa-tv.website/newvideos1.php', category: 'series', genre: 'دراما عربية' },
       {
-        url: 'https://larozaa-tv.website/category.php?cat=arabic-series46',
+        url: 'https://larozaa-tv.website/category.php?cat=11indian-series',
         category: 'series',
-        genre: 'دراما عربية',
-      },
-      {
-        url: 'https://larozaa-tv.website/category.php?cat=arabic-series46&page=2',
-        category: 'series',
-        genre: 'دراما عربية',
-      },
-      {
-        url: 'https://larozaa-tv.website/category.php?cat=ramadan-2026',
-        category: 'series',
-        genre: 'مسلسلات رمضان',
-      },
-      {
-        url: 'https://larozaa-tv.website/category.php?cat=ramadan-2026&page=2',
-        category: 'series',
-        genre: 'مسلسلات رمضان',
+        genre: 'دراما هندية',
       },
       {
         url: 'https://larozaa-tv.website/category.php?cat=turkish-3isk-seriess48',
@@ -90,32 +108,48 @@ export const ALLOWED_SOURCES: Record<SourceId, SourceFeedConfig> = {
       {
         url: 'https://larozaa-tv.website/category.php?cat=english-series10',
         category: 'series',
-        genre: 'أجنبية',
-      },
-      {
-        url: 'https://larozaa-tv.website/category.php?cat=11indian-series',
-        category: 'series',
-        genre: 'هندية',
+        genre: 'دراما أجنبية',
       },
       {
         url: 'https://larozaa-tv.website/category.php?cat=6-asya',
         category: 'series',
-        genre: 'آسيوية',
+        genre: 'دراما آسيوية',
       },
       {
         url: 'https://larozaa-tv.website/category.php?cat=6-anime-series',
         category: 'series',
-        genre: 'أنمي',
+        genre: 'أنمي وكرتون',
+      },
+      {
+        url: 'https://larozaa-tv.website/category.php?cat=ramadan-2026',
+        category: 'series',
+        genre: 'مسلسلات رمضان',
+      },
+      {
+        url: 'https://larozaa-tv.website/category.php?cat=ramadan-2026&page=2',
+        category: 'series',
+        genre: 'مسلسلات رمضان',
+      },
+      {
+        url: 'https://larozaa-tv.website/category.php?cat=arabic-series46',
+        category: 'series',
+        genre: 'دراما عربية',
+      },
+      {
+        url: 'https://larozaa-tv.website/category.php?cat=arabic-series46&page=2',
+        category: 'series',
+        genre: 'دراما عربية',
+      },
+      { url: 'https://larozaa-tv.website/newvideos1.php', category: 'series', genre: 'دراما عربية' },
+      {
+        url: 'https://larozaa-tv.website/category.php?cat=arabic-movies35',
+        category: 'movie',
+        genre: 'أفلام عربية',
       },
       {
         url: 'https://larozaa-tv.website/category.php?cat=all_movies_13',
         category: 'movie',
         genre: 'أفلام',
-      },
-      {
-        url: 'https://larozaa-tv.website/category.php?cat=arabic-movies35',
-        category: 'movie',
-        genre: 'أفلام عربية',
       },
     ],
   },
@@ -277,7 +311,7 @@ function setCached(
 }
 
 export function isAllowedSourceId(value: unknown): value is SourceId {
-  return value === 'krmzi' || value === 'larozaa';
+  return value === 'krmze' || value === 'krmzi' || value === 'lazora' || value === 'larozaa';
 }
 
 export function isAllowedCatalogUrl(raw: string): URL | null {
@@ -543,10 +577,13 @@ export async function fetchSourceCatalog(rawSource: SourceId): Promise<MediaItem
     config.feeds.map(async (feed) => {
       const html = await fetchFeedHtml(feed.url, config.host);
       if (!html) return [];
+      if (rawSource === 'krmze') {
+        return parseKrmzeHtml(html, feed.url, feed.category, feed.genre);
+      }
       if (rawSource === 'krmzi') {
         return parseKrmziHtml(html, feed.url, feed.category, feed.genre);
       }
-      return parseLarozaaHtml(html, feed.url, feed.category, feed.genre);
+      return parseLarozaaHtml(html, feed.url, feed.category, feed.genre, rawSource);
     })
   );
 
@@ -651,7 +688,171 @@ export async function getLiveChannelsDataset(): Promise<LiveChannelsCacheEntry> 
   return liveChannelsInflight;
 }
 
-export async function getSeriesEpisodesPayload(rawUrl: string): Promise<{
+function inferSourceIdFromUrl(parsed: URL): SourceId {
+  switch (parsed.hostname) {
+    case 'krmze.org':
+      return 'krmze';
+    case 'krmzi.org':
+      return 'krmzi';
+    case 'lazora1.beauty':
+      return 'lazora';
+    default:
+      return 'larozaa';
+  }
+}
+
+async function fetchEpisodesForSingleUrl(parsed: URL): Promise<{
+  source: SourceId;
+  seriesTitle?: string;
+  posterUrl?: string;
+  episodes: Episode[];
+} | null> {
+  const source = inferSourceIdFromUrl(parsed);
+
+  if (parsed.hostname === 'krmze.org') {
+    let seriesUrl: string | null =
+      parsed.pathname === '/series.php' && parsed.searchParams.get('s')
+        ? parsed.toString()
+        : null;
+    let fallbackPoster: string | undefined;
+
+    if (!seriesUrl) {
+      const epHtml = await fetchFeedHtml(parsed.toString(), 'krmze.org', 'https://krmze.org/');
+      if (epHtml) {
+        const ogImg = epHtml.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1];
+        if (ogImg) fallbackPoster = ogImg;
+        const foundSeries = extractSeriesUrlFromKrmzeVideoHtml(epHtml, parsed.toString());
+        if (foundSeries) {
+          const candidate = isAllowedCatalogUrl(foundSeries);
+          if (candidate) seriesUrl = candidate.toString();
+        }
+      }
+    }
+
+    if (!seriesUrl) return null;
+    const serHtml = await fetchFeedHtml(seriesUrl, 'krmze.org', 'https://krmze.org/');
+    if (!serHtml) return null;
+
+    const parsedSeries = parseKrmzeSeriesEpisodes(serHtml, seriesUrl, fallbackPoster);
+    return {
+      source,
+      seriesTitle: parsedSeries.seriesTitle
+        ? extractSeriesTitleFromEpisode(parsedSeries.seriesTitle)
+        : undefined,
+      posterUrl: parsedSeries.posterUrl,
+      episodes: parsedSeries.episodes,
+    };
+  }
+
+  if (parsed.hostname === 'krmzi.org') {
+    let seriesUrl: string | null = parsed.pathname.includes('/series/')
+      ? parsed.toString()
+      : null;
+    let fallbackPoster: string | undefined;
+
+    if (!seriesUrl) {
+      const epHtml = await fetchFeedHtml(parsed.toString(), 'krmzi.org', 'https://krmzi.org/');
+      if (epHtml) {
+        const ogImg = epHtml.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1];
+        if (ogImg) fallbackPoster = ogImg;
+        const serMatch = epHtml.match(/href=["'](https:\/\/krmzi\.org\/series\/[^"']+)["']/i);
+        if (serMatch?.[1]) {
+          const candidate = isAllowedCatalogUrl(serMatch[1]);
+          if (candidate) seriesUrl = candidate.toString();
+        }
+      }
+    }
+
+    if (!seriesUrl) return null;
+    const serHtml = await fetchFeedHtml(seriesUrl, 'krmzi.org', 'https://krmzi.org/');
+    if (!serHtml) return null;
+
+    const firstParsed = parseKrmziSeriesEpisodes(serHtml, seriesUrl, fallbackPoster);
+    const extraPages = new Set<string>();
+    const pageRe = /href=["'](https:\/\/krmzi\.org\/series\/[^"']+\/page\/([2-9])\/?)["']/gi;
+    let pm: RegExpExecArray | null;
+    while ((pm = pageRe.exec(serHtml)) !== null && extraPages.size < 4) {
+      const safePage = isAllowedCatalogUrl(pm[1]);
+      if (safePage && safePage.toString() !== seriesUrl) {
+        extraPages.add(safePage.toString());
+      }
+    }
+
+    let allEpisodes = firstParsed.episodes;
+    if (extraPages.size > 0) {
+      const extraHtmls = await Promise.all(
+        Array.from(extraPages).map((pageUrl) =>
+          fetchFeedHtml(pageUrl, 'krmzi.org', seriesUrl || 'https://krmzi.org/')
+        )
+      );
+      const extraLists = extraHtmls
+        .map((h, i) =>
+          h ? parseKrmziSeriesEpisodes(h, Array.from(extraPages)[i], fallbackPoster).episodes : []
+        )
+        .filter((eps) => eps.length > 0);
+      if (extraLists.length > 0) {
+        allEpisodes = mergeEpisodesAcrossSources([
+          { source: 'krmzi', episodes: firstParsed.episodes },
+          ...extraLists.map((episodes) => ({ source: 'krmzi' as const, episodes })),
+        ]);
+      }
+    }
+
+    return {
+      source,
+      seriesTitle: firstParsed.seriesTitle
+        ? extractSeriesTitleFromEpisode(firstParsed.seriesTitle)
+        : undefined,
+      posterUrl: firstParsed.posterUrl,
+      episodes: allEpisodes,
+    };
+  }
+
+  if (parsed.hostname === 'larozaa-tv.website' || parsed.hostname === 'lazora1.beauty') {
+    const origin = `https://${parsed.hostname}/`;
+    let html = await fetchFeedHtml(parsed.toString(), parsed.hostname, origin);
+    if (!html) {
+      const vid = parsed.searchParams.get('vid');
+      if (vid && /^[a-zA-Z0-9_-]{3,40}$/.test(vid)) {
+        html = await fetchFeedHtml(
+          `${origin}play.php?vid=${encodeURIComponent(vid)}`,
+          parsed.hostname,
+          parsed.toString()
+        );
+      }
+    }
+    if (!html) return null;
+
+    const titleMatch = html.match(/<title>([^<]+)<\/title>/i)?.[1] || '';
+    const h1Match =
+      html
+        .match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]
+        ?.replace(/<[^>]+>/g, ' ')
+        .trim() || '';
+    const currentTitle = (h1Match || titleMatch).replace(/\s+/g, ' ').trim();
+
+    const parsedSeries = parseLarozaaSeriesEpisodes(
+      html,
+      parsed.toString(),
+      currentTitle,
+      parsed.toString()
+    );
+
+    return {
+      source,
+      seriesTitle: currentTitle ? extractSeriesTitleFromEpisode(currentTitle) : undefined,
+      posterUrl: parsedSeries.posterUrl,
+      episodes: parsedSeries.episodes,
+    };
+  }
+
+  return null;
+}
+
+export async function getSeriesEpisodesPayload(
+  rawUrl: string,
+  rawAltUrls: string[] = []
+): Promise<{
   status: number;
   body: Record<string, unknown>;
 }> {
@@ -660,116 +861,62 @@ export async function getSeriesEpisodesPayload(rawUrl: string): Promise<{
     return { status: 400, body: { ok: false, episodes: [], message: 'العرض غير متاح.' } };
   }
 
-  const cacheKey = parsed.toString();
+  const targetUrls: URL[] = [parsed];
+  const seenHosts = new Set<string>([parsed.hostname]);
+  for (const rawAlt of rawAltUrls) {
+    if (typeof rawAlt !== 'string' || !rawAlt.trim()) continue;
+    const altParsed = isAllowedCatalogUrl(rawAlt.trim());
+    if (!altParsed || seenHosts.has(altParsed.hostname)) continue;
+    seenHosts.add(altParsed.hostname);
+    targetUrls.push(altParsed);
+    if (targetUrls.length >= 4) break;
+  }
+
+  const cacheKey = targetUrls
+    .map((u) => u.toString())
+    .sort()
+    .join('|');
   const cached = getCached<Record<string, unknown>>(episodesCache, cacheKey);
   if (cached) return { status: 200, body: cached };
 
   try {
-    if (parsed.hostname === 'krmzi.org') {
-      let seriesUrl: string | null = parsed.pathname.includes('/series/')
-        ? parsed.toString()
-        : null;
-      let fallbackPoster: string | undefined;
+    const results = await Promise.all(targetUrls.map((u) => fetchEpisodesForSingleUrl(u)));
+    const validResults = results.filter(
+      (r): r is NonNullable<typeof r> => Boolean(r && r.episodes.length > 0)
+    );
 
-      if (!seriesUrl) {
-        const epHtml = await fetchFeedHtml(parsed.toString(), 'krmzi.org', 'https://krmzi.org/');
-        if (epHtml) {
-          const ogImg = epHtml.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1];
-          if (ogImg) fallbackPoster = ogImg;
-          const serMatch = epHtml.match(/href=["'](https:\/\/krmzi\.org\/series\/[^"']+)["']/i);
-          if (serMatch?.[1]) {
-            const candidate = isAllowedCatalogUrl(serMatch[1]);
-            if (candidate) seriesUrl = candidate.toString();
-          }
-        }
-      }
-
-      if (!seriesUrl) {
-        return {
-          status: 200,
-          body: { ok: false, episodes: [], message: 'لا تتوفر حلقات إضافية حالياً.' },
-        };
-      }
-
-      const serHtml = await fetchFeedHtml(seriesUrl, 'krmzi.org', 'https://krmzi.org/');
-      if (!serHtml) {
-        return {
-          status: 200,
-          body: { ok: false, episodes: [], message: 'تعذّر عرض الحلقات حالياً.' },
-        };
-      }
-
-      const parsedSeries = parseKrmziSeriesEpisodes(serHtml, seriesUrl, fallbackPoster);
-      const proxiedPoster = proxyPosterUrl(parsedSeries.posterUrl);
-      const proxiedEpisodes: Episode[] = parsedSeries.episodes.map((ep) => ({
-        ...ep,
-        thumbnail: proxyPosterUrl(ep.thumbnail) || proxiedPoster,
-      }));
-
-      const payload = {
-        ok: proxiedEpisodes.length > 0,
-        seriesTitle: parsedSeries.seriesTitle
-          ? extractSeriesTitleFromEpisode(parsedSeries.seriesTitle)
-          : undefined,
-        posterUrl: proxiedPoster,
-        episodes: proxiedEpisodes,
-        message:
-          proxiedEpisodes.length > 0
-            ? `جميع الحلقات (${toArabicDigits(proxiedEpisodes.length)})`
-            : 'لا تتوفر حلقات حالياً.',
+    if (validResults.length === 0) {
+      return {
+        status: 200,
+        body: { ok: false, episodes: [], message: 'لا تتوفر حلقات إضافية حالياً.' },
       };
-      if (payload.ok) setCached(episodesCache, cacheKey, payload);
-      return { status: 200, body: payload };
     }
 
-    if (parsed.hostname === 'larozaa-tv.website') {
-      const html = await fetchFeedHtml(
-        parsed.toString(),
-        'larozaa-tv.website',
-        'https://larozaa-tv.website/'
-      );
-      if (!html) {
-        return {
-          status: 200,
-          body: { ok: false, episodes: [], message: 'تعذّر عرض الحلقات حالياً.' },
-        };
-      }
+    const mergedEpisodes = mergeEpisodesAcrossSources(
+      validResults.map((r) => ({ source: r.source, episodes: r.episodes }))
+    );
 
-      const titleMatch = html.match(/<title>([^<]+)<\/title>/i)?.[1] || '';
-      const h1Match =
-        html
-          .match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]
-          ?.replace(/<[^>]+>/g, ' ')
-          .trim() || '';
-      const currentTitle = (h1Match || titleMatch).replace(/\s+/g, ' ').trim();
+    const bestPosterRaw = validResults.find((r) => r.posterUrl)?.posterUrl;
+    const proxiedPoster = proxyPosterUrl(bestPosterRaw);
+    const bestTitle = validResults.find((r) => r.seriesTitle)?.seriesTitle;
 
-      const parsedSeries = parseLarozaaSeriesEpisodes(
-        html,
-        parsed.toString(),
-        currentTitle,
-        parsed.toString()
-      );
-      const proxiedPoster = proxyPosterUrl(parsedSeries.posterUrl);
-      const proxiedEpisodes: Episode[] = parsedSeries.episodes.map((ep) => ({
-        ...ep,
-        thumbnail: proxiedPoster || proxyPosterUrl(ep.thumbnail),
-      }));
+    const proxiedEpisodes: Episode[] = mergedEpisodes.map((ep) => ({
+      ...ep,
+      thumbnail: proxyPosterUrl(ep.thumbnail) || proxiedPoster,
+    }));
 
-      const payload = {
-        ok: proxiedEpisodes.length > 0,
-        seriesTitle: currentTitle ? extractSeriesTitleFromEpisode(currentTitle) : undefined,
-        posterUrl: proxiedPoster,
-        episodes: proxiedEpisodes,
-        message:
-          proxiedEpisodes.length > 0
-            ? `جميع الحلقات (${toArabicDigits(proxiedEpisodes.length)})`
-            : 'لا تتوفر حلقات حالياً.',
-      };
-      if (payload.ok) setCached(episodesCache, cacheKey, payload);
-      return { status: 200, body: payload };
-    }
-
-    return { status: 400, body: { ok: false, episodes: [], message: 'العرض غير متاح.' } };
+    const payload = {
+      ok: proxiedEpisodes.length > 0,
+      seriesTitle: bestTitle,
+      posterUrl: proxiedPoster,
+      episodes: proxiedEpisodes,
+      message:
+        proxiedEpisodes.length > 0
+          ? `جميع الحلقات (${toArabicDigits(proxiedEpisodes.length)})`
+          : 'لا تتوفر حلقات حالياً.',
+    };
+    if (payload.ok) setCached(episodesCache, cacheKey, payload);
+    return { status: 200, body: payload };
   } catch {
     return { status: 502, body: { ok: false, episodes: [], message: 'تعذّر الاتصال مؤقتاً.' } };
   }
@@ -789,6 +936,89 @@ export async function getPlayerResolvePayload(rawUrl: string): Promise<{
   if (cached) return { status: 200, body: cached };
 
   try {
+    if (parsed.hostname === 'krmze.org') {
+      let targetEpisodeUrl = parsed.toString();
+      let html = await fetchFeedHtml(targetEpisodeUrl, 'krmze.org', 'https://krmze.org/');
+      if (!html) {
+        return { status: 200, body: { ok: false, servers: [], message: 'تعذّر بدء العرض حالياً.' } };
+      }
+
+      if (parsed.pathname === '/series.php') {
+        const parsedSeries = parseKrmzeSeriesEpisodes(html, targetEpisodeUrl);
+        const firstEpUrl = parsedSeries.episodes[0]?.externalUrl;
+        if (firstEpUrl) {
+          const safeEp = isAllowedCatalogUrl(firstEpUrl);
+          if (safeEp) {
+            targetEpisodeUrl = safeEp.toString();
+            html =
+              (await fetchFeedHtml(targetEpisodeUrl, 'krmze.org', parsed.toString())) || html;
+          }
+        }
+      }
+
+      const pageEmbeds = extractKrmzePlayerEmbeds(html, targetEpisodeUrl);
+      const rawEmbedUrls: string[] = [];
+      let upstreamReferer = 'https://krmze.org/';
+
+      if (pageEmbeds.iframeUrls.length > 0) {
+        const primaryWrapper = pageEmbeds.iframeUrls[0];
+        const wrapperHtml = await fetchEmbedPage(primaryWrapper, 'https://krmze.org/', 5500);
+        if (wrapperHtml) {
+          const parsedWrapper = extractKrmzePlayerEmbeds(wrapperHtml, primaryWrapper);
+          if (parsedWrapper.iframeUrls.length > 0 || parsedWrapper.serverTabUrls.length > 0) {
+            try {
+              upstreamReferer = `${new URL(primaryWrapper).origin}/`;
+            } catch {
+              upstreamReferer = 'https://krmze.org/';
+            }
+            rawEmbedUrls.push(...parsedWrapper.iframeUrls);
+            const extraTabs = parsedWrapper.serverTabUrls
+              .filter((tabUrl) => !/[?&]serv=1\b/i.test(tabUrl))
+              .slice(0, 4);
+            const tabHtmls = await Promise.all(
+              extraTabs.map((tabUrl) => fetchEmbedPage(tabUrl, 'https://krmze.org/', 4500))
+            );
+            for (let i = 0; i < tabHtmls.length; i++) {
+              const tabHtml = tabHtmls[i];
+              if (!tabHtml) continue;
+              const tabExtracted = extractKrmzePlayerEmbeds(tabHtml, extraTabs[i]);
+              rawEmbedUrls.push(...tabExtracted.iframeUrls);
+            }
+          } else {
+            rawEmbedUrls.push(...pageEmbeds.iframeUrls);
+          }
+        } else {
+          rawEmbedUrls.push(...pageEmbeds.iframeUrls);
+        }
+      }
+
+      const uniqueEmbeds: string[] = [];
+      const seenEmbeds = new Set<string>();
+      for (const u of rawEmbedUrls) {
+        if (seenEmbeds.has(u)) continue;
+        seenEmbeds.add(u);
+        uniqueEmbeds.push(u);
+      }
+
+      const candidates: PlaybackServer[] = uniqueEmbeds.slice(0, 8).map((embedUrl, idx) => ({
+        id: `srv-${idx + 1}`,
+        label: `سيرفر ${toArabicDigits(idx + 1)}`,
+        embedUrl,
+        type: 'iframe',
+      }));
+
+      const nativeServers = await extractNativeStreams(candidates, upstreamReferer);
+      const finalServers = nativeServers.length > 0 ? nativeServers : candidates;
+
+      const payload = {
+        ok: finalServers.length > 0,
+        servers: finalServers,
+        message: finalServers.length > 0 ? 'جاهز للتشغيل.' : 'الفيديو غير متاح حالياً.',
+      };
+      if (payload.ok) setCached(playerCache, cacheKey, payload, 20 * 60 * 1000);
+      return { status: 200, body: payload };
+    }
+
     if (parsed.hostname === 'krmzi.org') {
       let targetEpisodeUrl = parsed.toString();
       let html = await fetchFeedHtml(targetEpisodeUrl, 'krmzi.org', 'https://krmzi.org/');
@@ -827,15 +1057,16 @@ export async function getPlayerResolvePayload(rawUrl: string): Promise<{
       return { status: 200, body: payload };
     }
 
-    if (parsed.hostname === 'larozaa-tv.website') {
+    if (parsed.hostname === 'larozaa-tv.website' || parsed.hostname === 'lazora1.beauty') {
       const vid = parsed.searchParams.get('vid');
       if (!vid || !/^[a-zA-Z0-9_-]{3,40}$/.test(vid)) {
         return { status: 200, body: { ok: false, servers: [], message: 'الفيديو غير متاح.' } };
       }
 
-      const playUrl = `https://larozaa-tv.website/play.php?vid=${encodeURIComponent(vid)}`;
-      const referer = `https://larozaa-tv.website/video.php?vid=${encodeURIComponent(vid)}`;
-      const playHtml = await fetchFeedHtml(playUrl, 'larozaa-tv.website', referer);
+      const origin = `https://${parsed.hostname}/`;
+      const playUrl = `${origin}play.php?vid=${encodeURIComponent(vid)}`;
+      const referer = parsed.toString();
+      const playHtml = await fetchFeedHtml(playUrl, parsed.hostname, referer);
       if (!playHtml) {
         return {
           status: 200,
@@ -844,7 +1075,7 @@ export async function getPlayerResolvePayload(rawUrl: string): Promise<{
       }
 
       const candidates = parseLarozaaPlayServers(playHtml);
-      const nativeServers = await extractNativeStreams(candidates, 'https://larozaa-tv.website/');
+      const nativeServers = await extractNativeStreams(candidates, origin);
       const finalServers = nativeServers.length > 0 ? nativeServers : candidates;
 
       const payload = {
@@ -1165,5 +1396,14 @@ export function readQueryParam(req: IncomingMessage, key: string): string {
     return parsed.searchParams.get(key) || '';
   } catch {
     return '';
+  }
+}
+
+export function readQueryParams(req: IncomingMessage, key: string): string[] {
+  try {
+    const parsed = new URL(req.url || '/', 'http://localhost');
+    return parsed.searchParams.getAll(key).filter((v) => Boolean(v && v.trim()));
+  } catch {
+    return [];
   }
 }

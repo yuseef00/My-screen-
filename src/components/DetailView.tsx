@@ -93,11 +93,13 @@ export function DetailView({
   }, [item.id, initialSeasonNumber, initialEpisodeId, savedItemProgress?.episodeId, item.seasons]);
 
   useEffect(() => {
+    const loadedCount = item.seasons[0]?.episodes.length ?? 0;
+    const expectedMinCount = Math.max(2, item.latestEpisodeNumber ?? 0);
     if (
       item.category !== 'series' ||
       !item.externalUrl ||
       fetchedIdsRef.current.has(item.id) ||
-      (item.seasons[0]?.episodes.length ?? 0) > 1
+      loadedCount >= expectedMinCount
     ) {
       return;
     }
@@ -107,7 +109,7 @@ export function DetailView({
     setLoadingEpisodes(true);
     setEpisodeNotice(null);
 
-    void fetchSeriesEpisodes(item.externalUrl).then((res) => {
+    void fetchSeriesEpisodes(item.externalUrl, item.alternateUrls).then((res) => {
       if (cancelled) return;
       setLoadingEpisodes(false);
       if (res.ok && res.episodes.length > 0) {
@@ -132,7 +134,15 @@ export function DetailView({
     return () => {
       cancelled = true;
     };
-  }, [item.id, item.category, item.externalUrl, item.seasons, onEpisodesLoaded]);
+  }, [
+    item.id,
+    item.category,
+    item.externalUrl,
+    item.alternateUrls,
+    item.latestEpisodeNumber,
+    item.seasons,
+    onEpisodesLoaded,
+  ]);
 
   const sortedEpisodes = useMemo(() => {
     const raw = activeSeason?.episodes ?? [];

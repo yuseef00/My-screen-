@@ -35,9 +35,13 @@ test('isPublicHttpUrl blocks localhost and private network addresses', () => {
 });
 
 test('isAllowedSourceId and isAllowedCatalogUrl enforce strict allowlist', () => {
+  assert.equal(isAllowedSourceId('krmze'), true);
   assert.equal(isAllowedSourceId('krmzi'), true);
+  assert.equal(isAllowedSourceId('lazora'), true);
   assert.equal(isAllowedSourceId('larozaa'), true);
   assert.equal(isAllowedSourceId('evil'), false);
+  assert.ok(isAllowedCatalogUrl('https://krmze.org/episodes.php'));
   assert.ok(isAllowedCatalogUrl('https://krmzi.org/series-list/'));
+  assert.ok(isAllowedCatalogUrl('https://lazora1.beauty/watch.php?vid=ad6617bd9'));
   assert.equal(isAllowedCatalogUrl('https://evil.example.com/series'), null);
 });

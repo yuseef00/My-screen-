@@ -5,23 +5,31 @@ import {
   calculateProgressPercent,
   computeFavoriteUpdates,
   computeNextFocusIndex,
+  computePersonalizedRecommendations,
   decodeKrmziPostServers,
   deduplicateCatalogSeries,
   extractDirectStreamUrl,
+  extractKrmzePlayerEmbeds,
   extractSeriesTitleFromEpisode,
+  extractSeriesUrlFromKrmzeVideoHtml,
   filterAndSortCatalog,
   formatDurationArabic,
   formatRatingArabic,
   getActiveSubtitle,
+  getCategoryDisplayLabel,
   getLatestEpisodeNumber,
   getQuickSearchResults,
   getRelatedItems,
+  groupCatalogByCategoryLists,
+  mergeEpisodesAcrossSources,
   normalizeArabicSearch,
   parseExternalHtmlCatalog,
+  parseKrmzeSeriesEpisodes,
   parseKrmziSeriesEpisodes,
   parseLarozaaPlayServers,
   parseLarozaaSeriesEpisodes,
   sanitizeMediaUrl,
+  scoreArabicRelevance,
   shouldResumeFromTime,
   toArabicDigits,
   unpackDeanEdwards,
@@ -210,9 +218,84 @@ test('parseExternalHtmlCatalog handles real larozaa thumbnail markup with durati
   assert.equal(/(كرمزي|قرمزي|لاروزا|المصدر الأصلي)/.test(parsed[0].seasons[0].episodes[0].description), false);
 });
 
+test('parseExternalHtmlCatalog handles real krmze.org kz-card markup and skips upcoming placeholders', () => {
+  const krmzeHtml = `
+    <a href="https://krmze.org/series.php?s=romance" class="kz-card"><span class="kz-t1">رومانسي</span></a>
+    <a title="مسلسل جوهر" class="kz-card" href="https://krmze.org/series.php?s=cevher">
+      <div class="kz-pic"><img src="https://krmze.org/uploads/thumbs/kz/cevher.webp" /><span class="kz-nt kz-a kz-x"><u>قريبًا</u></span></div>
+      <span class="kz-t1">مسلسل جوهر</span>
+    </a>
+    <a title="مسلسل الأعراف الحلقة 96 مترجمة" class="kz-card" href="https://krmze.org/video.php?vid=98baf4176">
+      <div class="kz-pic"><img src="https://krmze.org/uploads/thumbs/kz/arafta.webp" /><span class="kz-nt kz-b"><b>96</b></span></div>
+      <span class="kz-t1">مسلسل الأعراف <q>الحلقة 96 مترجمة</q></span>
+    </a>
+  `;
+  const parsed = parseExternalHtmlCatalog(krmzeHtml, 'https://krmze.org/episodes.php', 'krmze');
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].source, 'krmze');
+  assert.equal(parsed[0].title, 'مسلسل الأعراف');
+  assert.equal(parsed[0].posterUrl, 'https://krmze.org/uploads/thumbs/kz/arafta.webp');
+  assert.equal(parsed[0].seasons[0].episodes[0].number, 96);
+});
+
 test('extractSeriesTitleFromEpisode strips episode suffix cleanly', () => {
   assert.equal(extractSeriesTitleFromEpisode('مسلسل احلى نصيب الحلقة 70 السبعون'), 'مسلسل احلى نصيب');
   assert.equal(extractSeriesTitleFromEpisode('مسلسل تحت الأرض الحلقة 29 - قرمزي'), 'مسلسل تحت الأرض');
+  assert.equal(extractSeriesTitleFromEpisode('مسلسل المدينة البعيدة الحلقة 79 مترجمة'), 'مسلسل المدينة البعيدة');
+});
+
+test('extractSeriesUrlFromKrmzeVideoHtml prefers partOfSeries URL and ignores genre links', () => {
+  const html = `
+    <a href="https://krmze.org/series.php?s=romance">رومانسي</a>
+    <script type="application/ld+json">
+      {"partOfSeries":{"@type":"TVSeries","name":"المدينة البعيدة","url":"https://krmze.org/series.php?s=uzak-sehir"}}
+    </script>
+  `;
+  assert.equal(
+    extractSeriesUrlFromKrmzeVideoHtml(html, 'https://krmze.org/video.php?vid=a1f14b15e'),
+    'https://krmze.org/series.php?s=uzak-sehir'
+  );
+});
+
+test('parseKrmzeSeriesEpisodes scopes to #episodes and sorts episodes ascending with duration', () => {
+  const html = `
+    <h1>مسلسل الأعراف</h1>
+    <meta property="og:image" content="https://krmze.org/uploads/thumbs/arafta.webp" />
+    <section id="episodes">
+      <a title="مسلسل الأعراف الحلقة 96" class="kz-card" href="https://krmze.org/video.php?vid=ep96" data-ep="96">
+        <div class="kz-pic"><img src="https://krmze.org/uploads/thumbs/ep96.webp" /><strong>96</strong><i>2:13:20</i></div>
+      </a>
+      <a title="مسلسل الأعراف الحلقة 94" class="kz-card" href="https://krmze.org/video.php?vid=ep94" data-ep="94">
+        <div class="kz-pic"><img src="https://krmze.org/uploads/thumbs/ep94.webp" /><strong>94</strong><i>2:05:10</i></div>
+      </a>
+    </section>
+    <section id="kz-rel">
+      <a title="مسلسل آخر الحلقة 1" class="kz-card" href="https://krmze.org/video.php?vid=other1" data-ep="1"></a>
+    </section>
+  `;
+  const result = parseKrmzeSeriesEpisodes(html, 'https://krmze.org/series.php?s=arafta');
+  assert.equal(result.episodes.length, 2);
+  assert.deepEqual(result.episodes.map((e) => e.number), [94, 96]);
+  assert.equal(result.episodes[0].durationLabel, '٢:٠٥:١٠');
+  assert.equal(result.episodes[0].externalUrl, 'https://krmze.org/video.php?vid=ep94');
+});
+
+test('extractKrmzePlayerEmbeds extracts embed iframe and server tabs without self-frames', () => {
+  const html = `
+    <iframe src="https://cdnplus.sbs/embed-abc123.html"></iframe>
+    <iframe src="https://w.anaplayer.online/albaplayer/test/?serv=0"></iframe>
+    <a href="https://w.anaplayer.online/albaplayer/test/?serv=1">S1</a>
+    <a href="https://w.anaplayer.online/albaplayer/test/?serv=2">S2</a>
+  `;
+  const extracted = extractKrmzePlayerEmbeds(
+    html,
+    'https://w.anaplayer.online/albaplayer/test/'
+  );
+  assert.deepEqual(extracted.iframeUrls, ['https://cdnplus.sbs/embed-abc123.html']);
+  assert.deepEqual(extracted.serverTabUrls, [
+    'https://w.anaplayer.online/albaplayer/test/?serv=1',
+    'https://w.anaplayer.online/albaplayer/test/?serv=2',
+  ]);
 });
 
 test('decodeKrmziPostServers decodes base64 JSON payload into safe neutral servers', () => {
@@ -416,4 +499,177 @@ test('getRelatedItems excludes current item and prioritizes matching category an
   assert.equal(related[0].id, 's2');
   assert.equal(related.some((i) => i.id === 's1'), false);
 });
+
+test('parseExternalHtmlCatalog handles lazora1.beauty watch.php cards even with large inline ribon style blocks', () => {
+  const spacerStyle = `<style>.ribon{${'border-radius:4px;'.repeat(110)}}</style>`;
+  const lazoraHtml = `
+    <div class="thumbnail">
+      ${spacerStyle}
+      <div class="pm-video-thumb">
+        <span class="pm-label-duration">45:10</span>
+        <a class="pm-watch-later-add" title="Watch Later" href="#modal-login-form"></a>
+        <a href="https://lazora1.beauty/watch.php?vid=ad6617bd9" title="مسلسل سلمى الحلقة 12 مترجمة - لازورا">
+          <img src="https://lazora1.beauty/uploads/thumbs/salma.webp" alt="مسلسل سلمى الحلقة 12" />
+        </a>
+      </div>
+    </div>
+  `;
+  const parsed = parseExternalHtmlCatalog(lazoraHtml, 'https://lazora1.beauty/main', 'lazora');
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].source, 'lazora');
+  assert.equal(parsed[0].title, 'مسلسل سلمى');
+  assert.equal(parsed[0].posterUrl, 'https://lazora1.beauty/uploads/thumbs/salma.webp');
+  assert.equal(parsed[0].externalUrl, 'https://lazora1.beauty/watch.php?vid=ad6617bd9');
+  assert.equal(parsed[0].seasons[0].episodes[0].number, 12);
+});
+
+test('parseLarozaaSeriesEpisodes handles lazora1.beauty watch.php episode links sorted ascending', () => {
+  const html = `
+    <meta property="og:image" content="https://lazora1.beauty/uploads/thumbs/salma.webp" />
+    <a href="https://lazora1.beauty/watch.php?vid=ep20" title="مسلسل سلمى الحلقة 20"></a>
+    <a href="https://lazora1.beauty/watch.php?vid=ep18" title="مسلسل سلمى الحلقة 18"></a>
+  `;
+  const res = parseLarozaaSeriesEpisodes(
+    html,
+    'https://lazora1.beauty/watch.php?vid=ep20',
+    'مسلسل سلمى الحلقة 20',
+    'https://lazora1.beauty/watch.php?vid=ep20'
+  );
+  assert.equal(res.episodes.length, 2);
+  assert.deepEqual(res.episodes.map((e) => e.number), [18, 20]);
+});
+
+test('deduplicateCatalogSeries enriches metadata across sources (poster, max episode, views boost)', () => {
+  const items: MediaItem[] = [
+    {
+      ...sampleItems[1],
+      id: 'k1',
+      title: 'مسلسل المداح الحلقة 5',
+      posterUrl: undefined,
+      latestEpisodeNumber: 5,
+      viewsScore: 70,
+      source: 'larozaa',
+    },
+    {
+      ...sampleItems[1],
+      id: 'k2',
+      title: 'المداح الحلقة 14 مترجمة',
+      posterUrl: 'https://lazora1.beauty/uploads/thumbs/maddah.webp',
+      latestEpisodeNumber: 14,
+      viewsScore: 80,
+      source: 'lazora',
+    },
+  ];
+  const deduped = deduplicateCatalogSeries(items);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].posterUrl, 'https://lazora1.beauty/uploads/thumbs/maddah.webp');
+  assert.equal(deduped[0].latestEpisodeNumber, 14);
+  assert.equal(deduped[0].viewsScore, 83);
+});
+
+test('scoreArabicRelevance supports multi-token Arabic queries regardless of order or tatweel', () => {
+  const items: MediaItem[] = [
+    { ...sampleItems[0], id: 'm1', title: 'رحلة الجبل الطويل' },
+    { ...sampleItems[0], id: 'm2', title: 'الصحراء المنسية', description: 'رحلة طويلة' },
+  ];
+  assert.ok(scoreArabicRelevance(items[0], 'الجــبل رحله') > scoreArabicRelevance(items[1], 'الجبل رحله'));
+  const ranked = getQuickSearchResults(items, 'طويل رحله', 5);
+  assert.equal(ranked[0].id, 'm1');
+  const strict = getQuickSearchResults(items, 'جبل طويل', 5);
+  assert.equal(strict.length, 1);
+  assert.equal(strict[0].id, 'm1');
+});
+
+test('computePersonalizedRecommendations prioritizes genres watched/favorited and skips already watched', () => {
+  const catalog: MediaItem[] = [
+    { ...sampleItems[1], id: 'ind-1', title: 'مسلسل هندي 1', genre: 'دراما هندية', viewsScore: 70 },
+    { ...sampleItems[1], id: 'ind-2', title: 'مسلسل هندي 2', genre: 'دراما هندية', viewsScore: 65 },
+    { ...sampleItems[1], id: 'trk-1', title: 'مسلسل تركي 1', genre: 'دراما تركية', viewsScore: 95 },
+  ];
+  const recs = computePersonalizedRecommendations(
+    catalog,
+    [{ itemId: 'ind-1', seasonNumber: 1, episodeId: 'e1', currentTimeSec: 1200, durationSec: 2400, updatedAt: Date.now() }],
+    ['ind-1'],
+    2
+  );
+  assert.equal(recs[0].id, 'ind-2');
+});
+
+test('groupCatalogByCategoryLists separates Indian, Turkish, Arabic series and movies cleanly in priority order', () => {
+  const catalog: MediaItem[] = [
+    { ...sampleItems[0], id: 'mov-ar', genre: 'أفلام عربية' },
+    { ...sampleItems[1], id: 'ser-trk', genre: 'دراما تركية' },
+    { ...sampleItems[1], id: 'ser-ind', genre: 'هندية' },
+    { ...sampleItems[1], id: 'ser-ar', genre: 'دراما عربية' },
+  ];
+  assert.equal(getCategoryDisplayLabel('series', 'هندية'), 'المسلسلات الهندية');
+  const groups = groupCatalogByCategoryLists(catalog);
+  assert.deepEqual(
+    groups.map((g) => g.title),
+    ['المسلسلات الهندية', 'المسلسلات التركية', 'المسلسلات العربية', 'الأفلام العربية']
+  );
+});
+
+test('parseLarozaaSeriesEpisodes handles title-before-href, prevents season mixing, and avoids phantom episodes', () => {
+  const html = `
+    <a title="مسلسل بيت بابا 2 الحلقة 1" href="https://larozaa-tv.website/video.php?vid=s2e1"></a>
+    <a href="https://larozaa-tv.website/video.php?vid=s2e2" title="مسلسل بيت بابا 2 الحلقة 2"></a>
+    <a href="https://larozaa-tv.website/video.php?vid=s1e1" title="مسلسل بيت بابا الحلقة 1"></a>
+    <a href="https://larozaa-tv.website/video.php?vid=s1e2" title="مسلسل بيت بابا الحلقة 2"></a>
+  `;
+  const res = parseLarozaaSeriesEpisodes(
+    html,
+    'https://larozaa-tv.website/video.php?vid=hub2',
+    'مسلسل بيت بابا 2',
+    'https://larozaa-tv.website/video.php?vid=hub2'
+  );
+  assert.deepEqual(res.episodes.map((e) => e.number), [1, 2]);
+  assert.equal(res.episodes[0].externalUrl, 'https://larozaa-tv.website/video.php?vid=s2e1');
+});
+
+test('deduplicateCatalogSeries preserves alternateUrls and mergeEpisodesAcrossSources fills all episodes', () => {
+  const items: MediaItem[] = [
+    {
+      ...sampleItems[1],
+      id: 'krmzi-1',
+      title: 'مسلسل هذا البحر سوف يفيض',
+      source: 'krmzi',
+      externalUrl: 'https://krmzi.org/series/sea/',
+      latestEpisodeNumber: 44,
+    },
+    {
+      ...sampleItems[1],
+      id: 'krmze-1',
+      title: 'مسلسل هذا البحر سوف يفيض',
+      source: 'krmze',
+      externalUrl: 'https://krmze.org/series.php?s=sea',
+      latestEpisodeNumber: 45,
+    },
+  ];
+  const deduped = deduplicateCatalogSeries(items);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].externalUrl, 'https://krmze.org/series.php?s=sea');
+  assert.deepEqual(deduped[0].alternateUrls, ['https://krmzi.org/series/sea/']);
+
+  const merged = mergeEpisodesAcrossSources([
+    {
+      source: 'krmze',
+      episodes: [
+        { id: 'kz-44', number: 44, title: '44', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://krmze.org/v44', subtitles: [] },
+        { id: 'kz-45', number: 45, title: '45', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://krmze.org/v45', subtitles: [] },
+      ],
+    },
+    {
+      source: 'krmzi',
+      episodes: [
+        { id: 'km-1', number: 1, title: '1', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://krmzi.org/ep1', subtitles: [] },
+        { id: 'km-44', number: 44, title: '44', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://krmzi.org/ep44', subtitles: [] },
+      ],
+    },
+  ]);
+  assert.deepEqual(merged.map((e) => e.number), [1, 44, 45]);
+  assert.equal(merged[0].externalUrl, 'https://krmzi.org/ep1');
+  assert.equal(merged[1].externalUrl, 'https://krmze.org/v44');
+});
+
 

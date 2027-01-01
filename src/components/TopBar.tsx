@@ -53,7 +53,7 @@ const NAV_ITEMS: { id: 'home' | Exclude<SectionId, 'home'>; label: string }[] = 
   { id: 'home', label: 'الرئيسية' },
   { id: 'series', label: 'المسلسلات' },
   { id: 'movies', label: 'الأفلام' },
-  { id: 'live', label: 'مباشر' },
+  { id: 'live', label: 'التلفاز' },
   { id: 'sports', label: 'رياضة' },
 ];
 

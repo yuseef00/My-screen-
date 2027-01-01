@@ -135,7 +135,8 @@ if (mainActivityPath) {
     if (!javaCode.includes('import android.os.Bundle;')) {
       javaCode = javaCode.replace(
         'import com.getcapacitor.BridgeActivity;',
-        `import android.os.Bundle;
+        `import android.graphics.Color;
+import android.os.Bundle;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -150,14 +151,19 @@ import com.getcapacitor.BridgeActivity;`
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
+            webView.setBackgroundColor(Color.parseColor("#0E141A"));
             WebSettings settings = webView.getSettings();
+            settings.setJavaScriptEnabled(true);
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setDomStorageEnabled(true);
             settings.setDatabaseEnabled(true);
+            settings.setUseWideViewPort(true);
+            settings.setLoadWithOverviewMode(true);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             webView.setFocusable(true);
             webView.setFocusableInTouchMode(true);
+            webView.requestFocus();
             getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
