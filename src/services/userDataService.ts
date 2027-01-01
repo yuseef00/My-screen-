@@ -21,7 +21,14 @@ import {
   where,
   type Timestamp,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  isOfflineFirestoreError,
+  OperationType,
+} from '../firebase';
 import { calculateProgressPercent } from '../utils/catalogLogic';
 import type {
   AppSettings,
@@ -166,6 +173,27 @@ export async function ensureUserProfile(
         parentalControl: Boolean(localSettings.parentalControl),
       };
     } catch (error) {
+      if (isOfflineFirestoreError(error)) {
+        const displayName = clampString(
+          overrideDisplayName || user.displayName || localSettings.userName || 'مستخدم شاشتي',
+          80,
+          'مستخدم شاشتي'
+        );
+        const email = clampString(
+          (user.email || `${uid}@shashty.app`).toLowerCase(),
+          160,
+          'user@shashty.app'
+        );
+        return {
+          uid,
+          displayName,
+          email,
+          photoURL: safeOptionalPoster(user.photoURL ?? undefined),
+          themeMode: localSettings.themeMode === 'day' ? 'day' : 'night',
+          fontFamily: localSettings.fontFamily === 'tajawal' ? 'tajawal' : 'cairo',
+          parentalControl: Boolean(localSettings.parentalControl),
+        };
+      }
       handleFirestoreError(error, OperationType.WRITE, path);
     } finally {
       inFlightProfileEnsures.delete(uid);
@@ -207,6 +235,7 @@ export async function updateUserProfilePatch(
   try {
     await updateDoc(ref, updateBody);
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -233,6 +262,7 @@ export function subscribeUserProfile(
       });
     },
     (error) => {
+      if (isOfflineFirestoreError(error)) return;
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -261,6 +291,7 @@ export function subscribeUserFavorites(
       onData(ids, seenMap);
     },
     (error) => {
+      if (isOfflineFirestoreError(error)) return;
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -296,6 +327,7 @@ export async function addFavoriteInFirestore(
   try {
     await setDoc(ref, payload);
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -324,6 +356,7 @@ export async function removeFavoriteInFirestore(uid: string, itemId: string): Pr
   try {
     await deleteDoc(doc(db, 'users', uid, 'favorites', safeId));
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -365,6 +398,7 @@ export function subscribeUserWatchProgress(
       onData(entries);
     },
     (error) => {
+      if (isOfflineFirestoreError(error)) return;
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -421,6 +455,7 @@ export async function saveWatchProgressInFirestore(
       });
     }
   } catch (error) {
+    if (isOfflineFirestoreError(error)) return;
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
