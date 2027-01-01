@@ -118,9 +118,9 @@ h1, h2, h3, .font-display, .font-headline, .font-title, .font-label {
 .surface-card:focus-visible,
 html[data-input-mode="remote"] .surface-card:focus,
 html[data-tv-mode="true"] .surface-card:focus {
-  border-color: rgba(var(--accent-rgb), 0.78);
+  border-color: var(--accent);
   box-shadow: var(--card-shadow-hover);
-  transform: translateY(-3px);
+  transform: translateY(-3px) scale(1.02);
 }
 
 .glass-live-tile {
@@ -139,8 +139,8 @@ html[data-tv-mode="true"] .surface-card:focus {
 html[data-input-mode="remote"] .glass-live-tile:focus,
 html[data-tv-mode="true"] .glass-live-tile:focus {
   border-color: var(--accent);
-  box-shadow: 0 14px 32px rgba(var(--accent-glow-rgb), 0.2), 0 0 0 1px var(--accent);
-  transform: translateY(-3px);
+  box-shadow: 0 14px 32px rgba(var(--accent-glow-rgb), 0.28), 0 0 0 2px var(--accent);
+  transform: translateY(-3px) scale(1.02);
 }
 
 .tv-focus {
@@ -151,9 +151,10 @@ html[data-tv-mode="true"] .glass-live-tile:focus {
 .tv-focus:focus-visible,
 html[data-input-mode="remote"] .tv-focus:focus,
 html[data-tv-mode="true"] .tv-focus:focus {
-  outline: 2.5px solid var(--accent);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 5px rgba(var(--accent-rgb), 0.28);
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0.34), 0 10px 26px rgba(0, 0, 0, 0.38);
+  z-index: 2;
 }
 
 html[data-tv-mode="true"] .tv-safe-frame {

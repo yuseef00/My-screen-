@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { PlayCircle } from 'lucide-react';
 import { resolveStaticAssetUrl } from '../utils/apiConfig';
 
@@ -9,6 +10,12 @@ interface SplashScreenProps {
 const LOGO_SRC = resolveStaticAssetUrl('/assets/aistudio/jpeg_6e6ea67d.png')!;
 
 export function SplashScreen({ ready, onEnter }: SplashScreenProps) {
+  const enterBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    enterBtnRef.current?.focus({ preventScroll: true });
+  }, []);
+
   return (
     <div
       role="dialog"
@@ -65,6 +72,7 @@ export function SplashScreen({ ready, onEnter }: SplashScreenProps) {
 
         {/* Primary entry action */}
         <button
+          ref={enterBtnRef}
           type="button"
           onClick={onEnter}
           className="tv-focus inline-flex items-center gap-2.5 px-8 py-3 rounded-full bg-[#06B6D4] text-[#00424F] font-display font-bold text-sm sm:text-base hover:opacity-95 active:scale-95 transition-all shadow-lg cursor-pointer"

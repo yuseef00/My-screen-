@@ -78,47 +78,8 @@ export const SOURCE_META: Record<SourceId, { label: string; shortNote: string }>
 
 export async function fetchFromSource(source: SourceId): Promise<SourceFetchResult> {
   const meta = SOURCE_META[source];
-
-  try {
-    const response = await fetch(
-      resolveApiUrl(`/api/sources/fetch?source=${encodeURIComponent(source)}`),
-      {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      }
-    );
-
-    if (!response.ok) {
-      return {
-        source,
-        sourceLabel: meta.label,
-        endpointUrl: '',
-        ok: false,
-        usedFallback: true,
-        itemCount: 0,
-        message: 'تعذّر تحديث القائمة حالياً.',
-        fetchedAt: Date.now(),
-        items: [],
-      };
-    }
-
-    const data = (await response.json()) as Partial<SourceFetchResult>;
-    const fetchedItems = Array.isArray(data.items) ? data.items : [];
-
-    if (data.ok && fetchedItems.length > 0) {
-      return {
-        source,
-        sourceLabel: meta.label,
-        endpointUrl: '',
-        ok: true,
-        usedFallback: false,
-        itemCount: fetchedItems.length,
-        message: data.message || `تم التحديث بنجاح.`,
-        fetchedAt: Date.now(),
-        items: fetchedItems,
-      };
-    }
-
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!isOnline) {
     return {
       source,
       sourceLabel: meta.label,
@@ -126,31 +87,85 @@ export async function fetchFromSource(source: SourceId): Promise<SourceFetchResu
       ok: false,
       usedFallback: true,
       itemCount: 0,
-      message: data.message || 'القائمة غير متاحة حالياً.',
-      fetchedAt: Date.now(),
-      items: [],
-    };
-  } catch {
-    return {
-      source,
-      sourceLabel: meta.label,
-      endpointUrl: '',
-      ok: false,
-      usedFallback: true,
-      itemCount: 0,
-      message: 'تعذّر الاتصال مؤقتاً.',
+      message: 'لا يوجد اتصال بالإنترنت حالياً.',
       fetchedAt: Date.now(),
       items: [],
     };
   }
+
+  // Adaptive speed timeout based on network connection effectiveType / downlink
+  const conn = (navigator as Navigator & { connection?: { effectiveType?: string; downlink?: number } }).connection;
+  const isSlowNet = conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || (conn?.downlink && conn.downlink < 1.2);
+  const timeoutMs = isSlowNet ? 15000 : 8000;
+
+  let lastError: Error | null = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs * attempt);
+      const response = await fetch(
+        resolveApiUrl(`/api/sources/fetch?source=${encodeURIComponent(source)}`),
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        }
+      );
+      window.clearTimeout(timer);
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = (await response.json()) as Partial<SourceFetchResult>;
+      const fetchedItems = Array.isArray(data.items) ? data.items : [];
+
+      if (data.ok && fetchedItems.length > 0) {
+        return {
+          source,
+          sourceLabel: meta.label,
+          endpointUrl: '',
+          ok: true,
+          usedFallback: false,
+          itemCount: fetchedItems.length,
+          message: data.message || `تم التحديث بنجاح.`,
+          fetchedAt: Date.now(),
+          items: fetchedItems,
+        };
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (attempt < 3) {
+        await new Promise((r) => window.setTimeout(r, 600 * attempt));
+      }
+    }
+  }
+
+  return {
+    source,
+    sourceLabel: meta.label,
+    endpointUrl: '',
+    ok: false,
+    usedFallback: true,
+    itemCount: 0,
+    message: lastError?.name === 'AbortError' ? 'انتهت مهلة الاتصال ببطء الشبكة.' : 'تعذّر الاتصال بالسيرفر حالياً.',
+    fetchedAt: Date.now(),
+    items: [],
+  };
 }
 
 export async function fetchLiveChannels(): Promise<MediaItem[]> {
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!isOnline) return [];
   try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 9000);
     const response = await fetch(resolveApiUrl('/api/live/channels'), {
       method: 'GET',
       headers: { Accept: 'application/json' },
+      signal: controller.signal,
     });
+    window.clearTimeout(timer);
     if (response.ok) {
       const data = (await response.json()) as { ok?: boolean; channels?: MediaItem[] };
       if (data.ok && Array.isArray(data.channels) && data.channels.length > 0) {
@@ -170,6 +185,7 @@ export async function loadCatalog(
   items: MediaItem[];
   sourceResults: SourceFetchResult[];
 }> {
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   const allSourceIds: SourceId[] = ['krmze', 'krmzi', 'lazora', 'larozaa'];
   const enabledSources = allSourceIds.filter((s) => activeSources[s] !== false);
   const targetSources: SourceId[] = enabledSources.length > 0 ? enabledSources : allSourceIds;
@@ -184,15 +200,24 @@ export async function loadCatalog(
   const effectiveLive =
     liveChannels.length > 0
       ? liveChannels
-      : MOCK_CATALOG.filter((i) => i.category === 'live');
+      : isOnline
+        ? MOCK_CATALOG.filter((i) => i.category === 'live')
+        : [];
 
   if (vodItems.length > 0 || liveChannels.length > 0) {
     const baseVod =
       vodItems.length > 0
         ? vodItems
-        : MOCK_CATALOG.filter((i) => i.category === 'series' || i.category === 'movie');
+        : isOnline
+          ? MOCK_CATALOG.filter((i) => i.category === 'series' || i.category === 'movie')
+          : [];
     const mergedVod = deduplicateCatalogSeries([...baseVod, ...sportsItems]);
     return { items: [...mergedVod, ...effectiveLive], sourceResults: results };
+  }
+
+  // If offline and no items fetched, return empty array so UI can show authentic offline state without fake placeholders
+  if (!isOnline) {
+    return { items: [], sourceResults: results };
   }
 
   return { items: MOCK_CATALOG, sourceResults: results };

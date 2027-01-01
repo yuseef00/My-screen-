@@ -34,6 +34,7 @@ import {
   toArabicDigits,
   unpackDeanEdwards,
 } from './catalogLogic';
+import { detectTvPlatform, normalizeRemoteAction } from './tvPlatform';
 import type { MediaItem } from '../types/media';
 
 const sampleItems: MediaItem[] = [
@@ -670,6 +671,21 @@ test('deduplicateCatalogSeries preserves alternateUrls and mergeEpisodesAcrossSo
   assert.deepEqual(merged.map((e) => e.number), [1, 44, 45]);
   assert.equal(merged[0].externalUrl, 'https://krmzi.org/ep1');
   assert.equal(merged[1].externalUrl, 'https://krmze.org/v44');
+});
+
+test('normalizeRemoteAction handles Android TV D-Pad arrows, OK/DPadCenter, and Back keys', () => {
+  assert.equal(normalizeRemoteAction({ key: 'ArrowUp' }), 'up');
+  assert.equal(normalizeRemoteAction({ key: 'ArrowDown' }), 'down');
+  assert.equal(normalizeRemoteAction({ key: 'ArrowLeft' }), 'left');
+  assert.equal(normalizeRemoteAction({ key: 'ArrowRight' }), 'right');
+  assert.equal(normalizeRemoteAction({ key: 'OK' }), 'select');
+  assert.equal(normalizeRemoteAction({ key: 'DPadCenter' }), 'select');
+  assert.equal(normalizeRemoteAction({ keyCode: 23 }), 'select');
+  assert.equal(normalizeRemoteAction({ keyCode: 66 }), 'select');
+  assert.equal(normalizeRemoteAction({ key: ' ' }, false), 'select');
+  assert.equal(normalizeRemoteAction({ key: ' ' }, true), null);
+  assert.equal(normalizeRemoteAction({ keyCode: 4 }), 'back');
+  assert.equal(detectTvPlatform('Mozilla/5.0 (Linux; Android 11; Chromecast) AppleWebKit/537.36'), 'android-tv');
 });
 
 

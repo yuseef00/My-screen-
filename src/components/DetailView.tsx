@@ -65,6 +65,7 @@ export function DetailView({
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [episodeNotice, setEpisodeNotice] = useState<string | null>(null);
   const fetchedIdsRef = useRef<Set<string>>(new Set());
+  const playButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const activeSeason =
     item.seasons.find((s) => s.number === selectedSeasonNum) || item.seasons[0];
@@ -90,6 +91,7 @@ export function DetailView({
     setEpisodeFilter('');
     setSelectedRangeKey('0');
     setEpisodeNotice(null);
+    playButtonRef.current?.focus({ preventScroll: true });
   }, [item.id, initialSeasonNumber, initialEpisodeId, savedItemProgress?.episodeId, item.seasons]);
 
   useEffect(() => {
@@ -260,6 +262,7 @@ export function DetailView({
           {/* Primary & Secondary Actions */}
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
+              ref={playButtonRef}
               type="button"
               onClick={() =>
                 activeEpisode && onPlayEpisode(item, activeSeason?.number ?? 1, activeEpisode)

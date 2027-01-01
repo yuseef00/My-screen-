@@ -591,9 +591,10 @@ export function VideoPlayerModal({
       }
 
       if (action === 'select') {
+        const isNativeClickKey =
+          e.key === 'Enter' || e.key === 'NumpadEnter' || e.key === ' ';
         if (
-          e.key !== 'Enter' &&
-          e.key !== 'NumpadEnter' &&
+          !isNativeClickKey &&
           targetEl &&
           targetEl !== document.body &&
           typeof targetEl.click === 'function'

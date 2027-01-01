@@ -10,6 +10,7 @@ import {
   Play,
   PlayCircle,
   Radio,
+  RotateCcw,
   Sparkles,
   Star,
   Trophy,
@@ -115,16 +116,32 @@ export function HomeView({
     .filter((x): x is { item: MediaItem; entry: WatchProgressEntry } => x !== null)
     .slice(0, 6);
 
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+
   if (!featured) {
     return (
-      <div className="surface-panel rounded-[28px] p-10 text-center flex flex-col items-center gap-4">
-        <img
-          src={resolveStaticAssetUrl('/assets/aistudio/jpeg_6e6ea67d.png')}
-          alt="شاشتي"
-          className="w-24 h-24 rounded-2xl object-contain animate-pulse"
-        />
-        <h2 className="font-display text-xl font-bold text-ink">جارٍ تجهيز مكتبة شاشتي...</h2>
-        <p className="text-muted text-sm">لحظات وتظهر جميع المسلسلات والأفلام والقنوات.</p>
+      <div className="surface-panel rounded-[28px] p-10 sm:p-14 text-center flex flex-col items-center gap-5 max-w-lg mx-auto my-12">
+        <div className="w-20 h-20 rounded-2xl accent-bg-soft border flex items-center justify-center">
+          <Tv className="w-10 h-10 accent-text" aria-hidden="true" />
+        </div>
+        <div className="flex flex-col gap-2">
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-ink">
+            {isOnline ? 'عذراً، لا يوجد محتوى متاح حالياً' : 'لا يوجد اتصال بالإنترنت'}
+          </h2>
+          <p className="text-muted text-sm leading-relaxed">
+            {isOnline
+              ? 'يرجى التحقق من مصادر البث أو إعادة المحاولة لاحقاً.'
+              : 'تحقق من شبكة Wi-Fi أو بيانات الاتصال لديك ثم اضغط إعادة المحاولة.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="tv-focus inline-flex items-center gap-2 px-7 py-3 rounded-full accent-bg text-sm font-bold cursor-pointer shadow-lg"
+        >
+          <RotateCcw className="w-4 h-4" aria-hidden="true" />
+          <span>إعادة المحاولة</span>
+        </button>
       </div>
     );
   }

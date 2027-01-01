@@ -56,8 +56,8 @@ jobs:
         run: |
           rm -rf android
           ./node_modules/.bin/cap add android
-          node scripts/prepare-android-tv.mjs
           ./node_modules/.bin/cap sync android
+          node scripts/prepare-android-tv.mjs
 
       - name: Build Android APK
         run: |

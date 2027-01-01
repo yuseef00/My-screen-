@@ -1,10 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  patchAndroidAppBuildGradle,
+  patchAndroidManifestXml,
+  patchAndroidVariablesGradle,
+  patchMainActivityJava,
+} from './androidTvPatchers.mjs';
 
 const rootDir = process.cwd();
 const androidDir = path.join(rootDir, 'android');
 const appMainDir = path.join(androidDir, 'app', 'src', 'main');
 const manifestPath = path.join(appMainDir, 'AndroidManifest.xml');
+const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
+const variablesGradlePath = path.join(androidDir, 'variables.gradle');
 const resDir = path.join(appMainDir, 'res');
 
 if (!fs.existsSync(manifestPath)) {
@@ -12,17 +20,23 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(1);
 }
 
-// 1. Copy official Shashty launcher icons and Android TV Leanback banner
+// 1. Copy official Shashty launcher icons and dedicated 320x180 Android TV Leanback banner
 const icon192 = path.join(rootDir, 'public', 'pwa-192x192.png');
 const icon512 = path.join(rootDir, 'public', 'pwa-512x512.png');
-const tvBannerSrc = fs.existsSync(path.join(rootDir, 'public', 'webos', 'largeIcon.png'))
-  ? path.join(rootDir, 'public', 'webos', 'largeIcon.png')
-  : icon512;
+const dedicatedBanner = path.join(rootDir, 'public', 'android-tv-banner.png');
+const fallbackBanner = path.join(rootDir, 'public', 'webos', 'largeIcon.png');
+const tvBannerSrc = fs.existsSync(dedicatedBanner)
+  ? dedicatedBanner
+  : fs.existsSync(fallbackBanner)
+    ? fallbackBanner
+    : icon512;
 
-const drawableDir = path.join(resDir, 'drawable');
-fs.mkdirSync(drawableDir, { recursive: true });
-if (fs.existsSync(tvBannerSrc)) {
-  fs.copyFileSync(tvBannerSrc, path.join(drawableDir, 'tv_banner.png'));
+for (const folder of ['drawable', 'drawable-xhdpi']) {
+  const dir = path.join(resDir, folder);
+  fs.mkdirSync(dir, { recursive: true });
+  if (fs.existsSync(tvBannerSrc)) {
+    fs.copyFileSync(tvBannerSrc, path.join(dir, 'tv_banner.png'));
+  }
 }
 
 const mipmapFolders = [
@@ -65,55 +79,22 @@ if (fs.existsSync(stringsPath)) {
   fs.writeFileSync(stringsPath, stringsXml, 'utf8');
 }
 
-// 3. Patch AndroidManifest.xml for Android TV (Leanback) + Mobile + Cleartext media streams
-let manifest = fs.readFileSync(manifestPath, 'utf8');
+// 3. Patch AndroidManifest.xml for Android TV (Leanback + Touchscreen optional + Landscape)
+const manifest = fs.readFileSync(manifestPath, 'utf8');
+fs.writeFileSync(manifestPath, patchAndroidManifestXml(manifest), 'utf8');
 
-if (!manifest.includes('android.permission.ACCESS_NETWORK_STATE')) {
-  manifest = manifest.replace(
-    '<uses-permission android:name="android.permission.INTERNET" />',
-    '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />'
-  );
-} else if (!manifest.includes('android.permission.WAKE_LOCK')) {
-  manifest = manifest.replace(
-    '<uses-permission android:name="android.permission.INTERNET" />',
-    '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />'
-  );
+// 4. Patch variables.gradle & app/build.gradle for minSdkVersion 23 & Universal 32/64-bit ABIs
+if (fs.existsSync(variablesGradlePath)) {
+  const rawVars = fs.readFileSync(variablesGradlePath, 'utf8');
+  fs.writeFileSync(variablesGradlePath, patchAndroidVariablesGradle(rawVars), 'utf8');
 }
 
-if (!manifest.includes('android.software.leanback')) {
-  manifest = manifest.replace(
-    '<application',
-    `    <uses-feature android:name="android.software.leanback" android:required="false" />\n    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />\n\n    <application`
-  );
+if (fs.existsSync(appBuildGradlePath)) {
+  const rawBuildGradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+  fs.writeFileSync(appBuildGradlePath, patchAndroidAppBuildGradle(rawBuildGradle), 'utf8');
 }
 
-if (!manifest.includes('android:banner=')) {
-  manifest = manifest.replace(
-    '<application',
-    '<application\n        android:banner="@drawable/tv_banner"\n        android:usesCleartextTraffic="true"\n        android:hardwareAccelerated="true"'
-  );
-} else if (!manifest.includes('android:usesCleartextTraffic=')) {
-  manifest = manifest.replace(
-    '<application',
-    '<application\n        android:usesCleartextTraffic="true"\n        android:hardwareAccelerated="true"'
-  );
-} else if (!manifest.includes('android:hardwareAccelerated=')) {
-  manifest = manifest.replace(
-    '<application',
-    '<application\n        android:hardwareAccelerated="true"'
-  );
-}
-
-if (!manifest.includes('android.intent.category.LEANBACK_LAUNCHER')) {
-  manifest = manifest.replace(
-    '<category android:name="android.intent.category.LAUNCHER" />',
-    '<category android:name="android.intent.category.LAUNCHER" />\n                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />'
-  );
-}
-
-fs.writeFileSync(manifestPath, manifest, 'utf8');
-
-// 4. Patch MainActivity.java to allow TV remote autoplay & mixed stream playback inside WebView
+// 5. Patch MainActivity.java to allow TV remote autoplay, initial D-Pad focus, & mixed stream playback
 function findMainActivity(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -130,69 +111,8 @@ function findMainActivity(dir) {
 const javaRoot = path.join(appMainDir, 'java');
 const mainActivityPath = fs.existsSync(javaRoot) ? findMainActivity(javaRoot) : null;
 if (mainActivityPath) {
-  let javaCode = fs.readFileSync(mainActivityPath, 'utf8');
-  if (!javaCode.includes('FLAG_KEEP_SCREEN_ON')) {
-    if (!javaCode.includes('import android.os.Bundle;')) {
-      javaCode = javaCode.replace(
-        'import com.getcapacitor.BridgeActivity;',
-        `import android.graphics.Color;
-import android.os.Bundle;
-import android.view.WindowManager;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import androidx.activity.OnBackPressedCallback;
-import com.getcapacitor.BridgeActivity;`
-      );
-    }
-    const patchedClass = `public class MainActivity extends BridgeActivity {
-    @Override
-    public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (this.bridge != null && this.bridge.getWebView() != null) {
-            WebView webView = this.bridge.getWebView();
-            webView.setBackgroundColor(Color.parseColor("#0E141A"));
-            WebSettings settings = webView.getSettings();
-            settings.setJavaScriptEnabled(true);
-            settings.setMediaPlaybackRequiresUserGesture(false);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-            settings.setDomStorageEnabled(true);
-            settings.setDatabaseEnabled(true);
-            settings.setUseWideViewPort(true);
-            settings.setLoadWithOverviewMode(true);
-            settings.setJavaScriptCanOpenWindowsAutomatically(false);
-            webView.setFocusable(true);
-            webView.setFocusableInTouchMode(true);
-            webView.requestFocus();
-            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-                @Override
-                public void handleOnBackPressed() {
-                    webView.evaluateJavascript(
-                        "(function(){var p=document.querySelector('[data-player-dialog=true]');var evt=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});var handled=!window.dispatchEvent(evt);return Boolean(p||handled);})()",
-                        result -> {
-                            if (!"true".equals(result)) {
-                                if (webView.canGoBack()) {
-                                    webView.goBack();
-                                } else {
-                                    setEnabled(false);
-                                    getOnBackPressedDispatcher().onBackPressed();
-                                    setEnabled(true);
-                                }
-                            }
-                        }
-                    );
-                }
-            });
-        }
-    }
-}`;
-    if (javaCode.includes('public class MainActivity extends BridgeActivity {}')) {
-      javaCode = javaCode.replace('public class MainActivity extends BridgeActivity {}', patchedClass);
-    } else {
-      javaCode = javaCode.replace(/public class MainActivity extends BridgeActivity \{[\s\S]*\}/, patchedClass);
-    }
-    fs.writeFileSync(mainActivityPath, javaCode, 'utf8');
-  }
+  const javaCode = fs.readFileSync(mainActivityPath, 'utf8');
+  fs.writeFileSync(mainActivityPath, patchMainActivityJava(javaCode), 'utf8');
 }
 
-console.log('Prepared Android & Android TV project successfully.');
+console.log('Prepared Android & Android TV project successfully (Manifest + Universal ABI + TV Banner + D-Pad).');

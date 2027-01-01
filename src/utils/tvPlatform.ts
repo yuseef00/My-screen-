@@ -148,13 +148,19 @@ export function normalizeRemoteAction(
     return 'channel_down';
   }
 
-  // Center / OK / Select
+  // Center / OK / Select (Web Enter, Space outside text inputs, Android TV KEYCODE_DPAD_CENTER=23 / KEYCODE_ENTER=66)
   if (
     key === 'Enter' ||
     key === 'NumpadEnter' ||
     key === 'Select' ||
     key === 'Accept' ||
-    keyCode === 23
+    key === 'OK' ||
+    key === 'Ok' ||
+    key === 'DPadCenter' ||
+    (!isTypingText && (key === ' ' || code === 'Space')) ||
+    keyCode === 13 ||
+    keyCode === 23 ||
+    keyCode === 66
   ) {
     return 'select';
   }

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { flattenCssLayers, transformPackagedIndexHtml } from './tvCompat.mjs';
+import {
+  patchAndroidAppBuildGradle,
+  patchAndroidManifestXml,
+  patchAndroidVariablesGradle,
+  patchMainActivityJava,
+} from './androidTvPatchers.mjs';
 
 test('flattenCssLayers unwraps @layer blocks and strips @layer order statements', () => {
   const input =
@@ -27,4 +33,64 @@ test('transformPackagedIndexHtml converts module scripts to classic defer script
   assert.equal(transformed.includes('<script defer src="./assets/index-abc.js"></script>'), true);
   assert.equal(transformed.includes('Object.hasOwn'), true);
   assert.equal(transformed.includes('showBootFallback'), true);
+});
+
+test('patchAndroidManifestXml configures Leanback, touchscreen false, banner, sensorLandscape, and optional hardware features', () => {
+  const sampleManifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.hardware.camera" android:required="true" />
+    <uses-feature android:name="android.hardware.location.gps" />
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+    <uses-permission android:name="android.permission.INTERNET" />
+</manifest>`;
+
+  const patched = patchAndroidManifestXml(sampleManifest);
+  assert.equal(patched.includes('<uses-feature android:name="android.hardware.touchscreen" android:required="false" />'), true);
+  assert.equal(patched.includes('<uses-feature android:name="android.software.leanback" android:required="false" />'), true);
+  assert.equal(patched.includes('<uses-feature android:name="android.hardware.camera" android:required="false" />'), true);
+  assert.equal(patched.includes('<uses-feature android:name="android.hardware.location.gps" android:required="false" />'), true);
+  assert.equal(patched.includes('android:required="true"'), false);
+  assert.equal(patched.includes('android:banner="@drawable/tv_banner"'), true);
+  assert.equal(patched.includes('android:usesCleartextTraffic="true"'), true);
+  assert.equal(patched.includes('android:hardwareAccelerated="true"'), true);
+  assert.equal(patched.includes('android:screenOrientation="sensorLandscape"'), true);
+  assert.equal(patched.includes('<category android:name="android.intent.category.LEANBACK_LAUNCHER" />'), true);
+  assert.equal(patched.includes('android.permission.WAKE_LOCK'), true);
+  assert.equal(patched.includes('android.permission.ACCESS_NETWORK_STATE'), true);
+});
+
+test('patchAndroidAppBuildGradle and patchAndroidVariablesGradle support 32/64-bit Universal APKs and API 23 minSdk', () => {
+  const sampleVariables = `ext {\n    minSdkVersion = 24\n    compileSdkVersion = 35\n    targetSdkVersion = 35\n}`;
+  const patchedVars = patchAndroidVariablesGradle(sampleVariables);
+  assert.equal(patchedVars.includes('minSdkVersion = 23'), true);
+
+  const sampleGradle = `android {\n    compileSdk rootProject.ext.compileSdkVersion\n    defaultConfig {\n        applicationId "com.shashty.tv"\n    }\n}`;
+  const patchedGradle = patchAndroidAppBuildGradle(sampleGradle);
+  assert.equal(patchedGradle.includes('"armeabi-v7a"'), true);
+  assert.equal(patchedGradle.includes('"arm64-v8a"'), true);
+  assert.equal(patchedGradle.includes('"x86"'), true);
+  assert.equal(patchedGradle.includes('"x86_64"'), true);
+  assert.equal(patchedGradle.includes('enable false'), true);
+});
+
+test('patchMainActivityJava injects WebView D-Pad focus, autoplay, and Back handling', () => {
+  const sampleJava = `package com.shashty.tv;\nimport com.getcapacitor.BridgeActivity;\npublic class MainActivity extends BridgeActivity {}\n`;
+  const patched = patchMainActivityJava(sampleJava);
+  assert.equal(patched.includes('FLAG_KEEP_SCREEN_ON'), true);
+  assert.equal(patched.includes('setMediaPlaybackRequiresUserGesture(false)'), true);
+  assert.equal(patched.includes('setNeedInitialFocus(true)'), true);
+  assert.equal(patched.includes('webView.requestFocus()'), true);
+  assert.equal(patched.includes('handleOnBackPressed()'), true);
 });

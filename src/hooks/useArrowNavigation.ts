@@ -89,15 +89,27 @@ export function useArrowNavigation({ enabled, onBack, onMediaAction, scopeSelect
 
       // Trigger click on hardware D-Pad center/select keys that browsers don't synthesize as click
       if (action === 'select') {
+        const isNativeClickKey =
+          event.key === 'Enter' || event.key === 'NumpadEnter' || event.key === ' ';
         if (
           !isTypingText &&
-          event.key !== 'Enter' &&
-          event.key !== 'NumpadEnter' &&
+          !isNativeClickKey &&
           target &&
+          target !== document.body &&
           typeof target.click === 'function'
         ) {
           event.preventDefault();
           target.click();
+          return;
+        }
+        if (!target || target === document.body) {
+          const initialBtn = document.querySelector<HTMLElement>(
+            '[role="dialog"][aria-modal="true"] .tv-focus, main .tv-focus, button.tv-focus'
+          );
+          if (initialBtn) {
+            event.preventDefault();
+            initialBtn.focus({ preventScroll: false });
+          }
         }
         return;
       }
@@ -119,7 +131,7 @@ export function useArrowNavigation({ enabled, onBack, onMediaAction, scopeSelect
 
       const nodes = Array.from(
         scopeRoot.querySelectorAll<HTMLElement>(
-          'button:not([disabled]):not([data-nav-skip="true"]), a[href]:not([data-nav-skip="true"]), input:not([disabled]):not([type="hidden"]):not([data-nav-skip="true"])'
+          'button:not([disabled]):not([data-nav-skip="true"]), a[href]:not([data-nav-skip="true"]), input:not([disabled]):not([type="hidden"]):not([data-nav-skip="true"]), select:not([disabled]):not([data-nav-skip="true"]), [tabindex]:not([tabindex="-1"]):not([disabled]):not([data-nav-skip="true"])'
         )
       ).filter((el) => {
         const rect = el.getBoundingClientRect();
@@ -133,8 +145,12 @@ export function useArrowNavigation({ enabled, onBack, onMediaAction, scopeSelect
 
       if (currentIndex === -1) {
         event.preventDefault();
-        nodes[0].focus({ preventScroll: false });
-        nodes[0].scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+        const preferredNode =
+          (!activeDialog
+            ? nodes.find((el) => Boolean(el.closest('main')))
+            : null) || nodes[0];
+        preferredNode.focus({ preventScroll: false });
+        preferredNode.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
         return;
       }
 
