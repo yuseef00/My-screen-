@@ -162,6 +162,10 @@ html[data-tv-mode="true"] .tv-safe-frame {
   padding-block: clamp(4px, 0.8vh, 12px);
 }
 
+.app-safe-top {
+  padding-top: max(env(safe-area-inset-top), 16px);
+}
+
 .accent-bg {
   background-color: var(--accent-container);
   color: var(--accent-on);

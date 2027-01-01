@@ -7,7 +7,7 @@ interface SplashScreenProps {
   onEnter: () => void;
 }
 
-const LOGO_SRC = resolveStaticAssetUrl('/assets/aistudio/jpeg_6e6ea67d.png')!;
+const LOGO_SRC = resolveStaticAssetUrl('/assets/aistudio/1000527841_9d80364f.png')!;
 
 export function SplashScreen({ ready, onEnter }: SplashScreenProps) {
   const enterBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -37,11 +37,11 @@ export function SplashScreen({ ready, onEnter }: SplashScreenProps) {
       <section className="relative z-10 w-full max-w-lg rounded-[28px] border border-[#4CD7F6]/40 bg-[#1A2027]/70 backdrop-blur-xl p-8 sm:p-10 flex flex-col items-center text-center gap-6 shadow-2xl">
         {/* Official brand mark */}
         <div className="p-2.5 rounded-[22px] bg-[#090F15]/80 border border-[#4CD7F6]/50 shadow-2xl">
-          <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-2xl overflow-hidden bg-[#070C12]">
+          <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-2xl overflow-hidden bg-[#070C12] flex items-center justify-center">
             <img
               src={LOGO_SRC}
               alt="شعار شاشتي"
-              className="absolute left-1/2 -translate-x-1/2 top-[-12%] w-[185%] h-auto max-w-none pointer-events-none [clip-path:inset(0_0_45%_0)]"
+              className="w-full h-full object-contain p-2 pointer-events-none"
             />
           </div>
         </div>

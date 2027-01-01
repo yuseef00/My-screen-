@@ -15,7 +15,7 @@ interface AppUpdateModalProps {
   onDismiss: () => void;
 }
 
-const LOGO_SRC = resolveStaticAssetUrl('/assets/aistudio/jpeg_6e6ea67d.png')!;
+const LOGO_SRC = resolveStaticAssetUrl('/assets/aistudio/1000527841_9d80364f.png')!;
 
 export function AppUpdateModal({
   release,
@@ -93,13 +93,13 @@ export function AppUpdateModal({
         <div className="relative z-10 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <span
-              className="relative w-12 h-12 rounded-2xl overflow-hidden shrink-0 bg-[#070C12] border border-[#4CD7F6]/40 shadow-lg"
+              className="relative w-12 h-12 rounded-2xl overflow-hidden shrink-0 bg-[#070C12] border border-[#4CD7F6]/40 shadow-lg flex items-center justify-center"
               aria-hidden="true"
             >
               <img
                 src={LOGO_SRC}
                 alt=""
-                className="absolute left-1/2 -translate-x-1/2 top-[-12%] w-[185%] h-auto max-w-none pointer-events-none [clip-path:inset(0_0_45%_0)]"
+                className="w-full h-full object-contain p-1 pointer-events-none"
               />
             </span>
             <div className="flex flex-col min-w-0">
