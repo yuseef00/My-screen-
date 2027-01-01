@@ -63,7 +63,7 @@ export function SideRailDock({
   return (
     <aside
       aria-label="شريط التنقل السريع"
-      className="hidden lg:flex flex-col items-center justify-center gap-3 shrink-0 w-14"
+      className="hidden lg:flex flex-col items-center shrink-0 w-14 sticky top-24 self-start"
     >
       <div className="surface-panel rounded-2xl p-2 flex flex-col items-center gap-2">
         {items.map((entry) => {

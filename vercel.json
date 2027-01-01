@@ -4,14 +4,11 @@
   "outputDirectory": "dist",
   "functions": {
     "api/**/*.ts": {
-      "maxDuration": 30
+      "maxDuration": 30,
+      "includeFiles": "{lib,src/utils,src/types}/**"
     }
   },
   "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/$1"
-    },
     {
       "source": "/((?!api/|assets/|src/|webos/|pwa-|apple-touch-icon\\.png|manifest\\.webmanifest|sw\\.js|workbox-|favicon\\.ico).*)",
       "destination": "/index.html"

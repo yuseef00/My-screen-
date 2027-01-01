@@ -1,5 +1,5 @@
 import type { MediaItem, PosterTheme } from '../types/media';
-import { sanitizeMediaUrl, toArabicDigits } from './catalogLogic';
+import { sanitizeMediaUrl, toArabicDigits } from './catalogLogic.js';
 
 export interface IptvChannelRaw {
   id: string;

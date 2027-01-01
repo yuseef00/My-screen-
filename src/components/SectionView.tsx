@@ -291,7 +291,7 @@ export function SectionView({
         </div>
       ) : (
         <div className="flex flex-col gap-6 pb-8">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 lg:gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 sm:gap-4">
             {filtered.slice(0, visibleCount).map((item) => {
               const saved = progressMap.get(item.id);
               const percent = saved

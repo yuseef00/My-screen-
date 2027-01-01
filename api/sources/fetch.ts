@@ -6,8 +6,8 @@ import {
   isAllowedSourceId,
   readQueryParam,
   sendJson,
-} from '../../lib/catalogBackend';
-import { toArabicDigits } from '../../src/utils/catalogLogic';
+  toArabicDigits,
+} from '../../lib/catalogBackend.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (applyApiCorsHeaders(req, res)) return;

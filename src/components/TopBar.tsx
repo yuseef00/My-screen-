@@ -121,7 +121,7 @@ export function TopBar({
 
   return (
     <header className="sticky top-0 z-40 bg-[var(--surface-base)]/95 border-b border-line shadow-sm">
-      <div className="max-w-[1440px] mx-auto px-3 sm:px-4 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
+      <div className="max-w-[1600px] mx-auto px-3 sm:px-5 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
         {/* Right (RTL Start): Brand + Navigation */}
         <div className="flex items-center gap-3 sm:gap-6 lg:gap-8 min-w-0">
           <button
@@ -388,7 +388,7 @@ export function TopBar({
           ref={searchWrapRef}
           className="border-t border-line bg-[var(--surface-panel)] py-3.5 shadow-lg"
         >
-          <div className="max-w-[1440px] mx-auto px-4 lg:px-8 flex flex-col gap-3">
+          <div className="max-w-[1600px] mx-auto px-3 sm:px-5 lg:px-8 flex flex-col gap-3">
             <form
               onSubmit={(e) => {
                 e.preventDefault();

@@ -732,7 +732,7 @@ export default function App() {
         }}
       />
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 lg:px-8 py-6 flex gap-5 items-stretch">
+      <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-5 lg:px-8 py-4 sm:py-5 lg:py-6 flex gap-4 lg:gap-6 items-start">
         <div className="flex-1 min-w-0">
           {screen.type === 'home' && (
             <HomeView

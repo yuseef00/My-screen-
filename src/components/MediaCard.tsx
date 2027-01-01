@@ -64,8 +64,8 @@ export function MediaCard({
           </div>
         </div>
 
-        <div className="p-3.5 flex flex-col gap-1 min-w-0">
-          <span dir="auto" className="text-sm sm:text-base font-bold text-ink line-clamp-1">
+        <div className="p-2.5 sm:p-3.5 flex flex-col gap-1 min-w-0">
+          <span dir="auto" className="text-[13px] sm:text-sm font-bold text-ink line-clamp-1">
             {item.title}
           </span>
           <div className="flex items-center justify-between gap-2 text-xs text-muted">
@@ -138,8 +138,8 @@ export function MediaCard({
       </div>
 
       {/* Crisp Metadata Footer (adapts cleanly to Day/Night mode) */}
-      <div className="p-3.5 flex flex-col gap-1 min-w-0">
-        <span dir="auto" className="text-sm sm:text-base font-bold text-ink line-clamp-1">
+      <div className="p-2.5 sm:p-3.5 flex flex-col gap-1 min-w-0">
+        <span dir="auto" className="text-[13px] sm:text-sm font-bold text-ink line-clamp-1">
           {item.title}
         </span>
         <div className="flex items-center justify-between gap-2 text-xs text-muted">

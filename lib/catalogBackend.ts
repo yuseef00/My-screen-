@@ -11,15 +11,17 @@ import {
   parseLarozaaPlayServers,
   parseLarozaaSeriesEpisodes,
   toArabicDigits,
-} from '../src/utils/catalogLogic';
+} from '../src/utils/catalogLogic.js';
 import {
   buildLiveChannelsCatalog,
   type IptvChannelRaw,
   type IptvLogoRaw,
   type IptvStreamRaw,
   type ResolvedLiveStreamCandidate,
-} from '../src/utils/liveChannelsLogic';
+} from '../src/utils/liveChannelsLogic.js';
 import type { Episode, MediaItem, PlaybackServer, SourceId } from '../src/types/media';
+
+export { toArabicDigits };
 
 const ALLOWED_HOSTS = new Set(['krmzi.org', 'larozaa-tv.website']);
 const BROWSER_UA =
@@ -334,8 +336,13 @@ async function fetchFeedHtml(
 
       const headers: Record<string, string> = {
         'User-Agent': BROWSER_UA,
-        Accept: 'text/html,application/xhtml+xml',
-        'Accept-Language': 'ar,en;q=0.7',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'ar,en-US;q=0.9,en;q=0.8',
+        'Cache-Control': 'no-cache',
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': referer ? 'same-origin' : 'none',
       };
       if (referer) headers.Referer = referer;
 
@@ -353,7 +360,10 @@ async function fetchFeedHtml(
         continue;
       }
 
-      if (!response.ok) return null;
+      if (!response.ok) {
+        console.warn(`Feed fetch non-OK (${response.status}): ${parsed.hostname}`);
+        return null;
+      }
       const ct = response.headers.get('content-type') || '';
       if (!ct.includes('text/html') && !ct.includes('application/xhtml')) return null;
       return (await response.text()).slice(0, 950_000);
