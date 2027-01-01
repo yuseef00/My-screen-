@@ -96,4 +96,15 @@ async function testConnection() {
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  const scheduleCheck = () => {
+    window.setTimeout(() => {
+      void testConnection();
+    }, 1500);
+  };
+  if (document.readyState === 'complete') {
+    scheduleCheck();
+  } else {
+    window.addEventListener('load', scheduleCheck, { once: true });
+  }
+}
