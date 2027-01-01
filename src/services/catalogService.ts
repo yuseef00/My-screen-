@@ -1,6 +1,13 @@
 import { MOCK_CATALOG } from '../data/mockCatalog';
 import { resolveApiUrl } from '../utils/apiConfig';
-import { deduplicateCatalogSeries } from '../utils/catalogLogic';
+import { deduplicateCatalogSeries, toArabicDigits } from '../utils/catalogLogic';
+import {
+  buildLiveChannelsCatalog,
+  type IptvChannelRaw,
+  type IptvLogoRaw,
+  type IptvStreamRaw,
+  type ResolvedLiveStreamCandidate,
+} from '../utils/liveChannelsLogic';
 import type {
   DataSourceMode,
   MediaItem,
@@ -9,6 +16,46 @@ import type {
   SourceFetchResult,
   SourceId,
 } from '../types/media';
+
+const DIRECT_IPTV_API = {
+  channels: 'https://iptv-org.github.io/api/channels.json',
+  streams: 'https://iptv-org.github.io/api/streams.json',
+  logos: 'https://iptv-org.github.io/api/logos.json',
+};
+
+let directLiveStreamsCache = new Map<string, ResolvedLiveStreamCandidate[]>();
+let directLiveChannelsCache: MediaItem[] = [];
+
+async function fetchDirectLiveDataset(): Promise<MediaItem[]> {
+  if (directLiveChannelsCache.length > 0) return directLiveChannelsCache;
+  try {
+    const [channelsRes, streamsRes, logosRes] = await Promise.all([
+      fetch(DIRECT_IPTV_API.channels, { headers: { Accept: 'application/json' } }),
+      fetch(DIRECT_IPTV_API.streams, { headers: { Accept: 'application/json' } }),
+      fetch(DIRECT_IPTV_API.logos, { headers: { Accept: 'application/json' } }),
+    ]);
+    if (!channelsRes.ok || !streamsRes.ok) return [];
+    const [channelsRaw, streamsRaw, logosRaw] = await Promise.all([
+      channelsRes.json() as Promise<IptvChannelRaw[]>,
+      streamsRes.json() as Promise<IptvStreamRaw[]>,
+      logosRes.ok ? (logosRes.json() as Promise<IptvLogoRaw[]>) : Promise.resolve([]),
+    ]);
+    if (!Array.isArray(channelsRaw) || !Array.isArray(streamsRaw)) return [];
+    const built = buildLiveChannelsCatalog(
+      channelsRaw,
+      streamsRaw,
+      Array.isArray(logosRaw) ? logosRaw : [],
+      360
+    );
+    if (built.items.length > 0) {
+      directLiveChannelsCache = built.items;
+      directLiveStreamsCache = built.streamsByChannel;
+    }
+    return built.items;
+  } catch {
+    return [];
+  }
+}
 
 export const SOURCE_META: Record<SourceId, { label: string; shortNote: string }> = {
   krmzi: {
@@ -96,12 +143,16 @@ export async function fetchLiveChannels(): Promise<MediaItem[]> {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
-    if (!response.ok) return [];
-    const data = (await response.json()) as { ok?: boolean; channels?: MediaItem[] };
-    return data.ok && Array.isArray(data.channels) ? data.channels : [];
+    if (response.ok) {
+      const data = (await response.json()) as { ok?: boolean; channels?: MediaItem[] };
+      if (data.ok && Array.isArray(data.channels) && data.channels.length > 0) {
+        return data.channels;
+      }
+    }
   } catch {
-    return [];
+    // Fallback to direct public Live TV JSON dataset below
   }
+  return fetchDirectLiveDataset();
 }
 
 export async function loadCatalog(
@@ -194,16 +245,36 @@ export async function resolveLiveChannelServers(
       resolveApiUrl(`/api/live/resolve?id=${encodeURIComponent(channelId)}`),
       { method: 'GET', headers: { Accept: 'application/json' } }
     );
-    if (!response.ok) {
-      return { ok: false, servers: [], message: 'تعذّر تشغيل القناة حالياً.' };
+    if (response.ok) {
+      const data = (await response.json()) as Partial<PlayerResolveResponse>;
+      if (data.ok && Array.isArray(data.servers) && data.servers.length > 0) {
+        return {
+          ok: true,
+          servers: data.servers,
+          message: data.message,
+        };
+      }
     }
-    const data = (await response.json()) as Partial<PlayerResolveResponse>;
-    return {
-      ok: Boolean(data.ok && Array.isArray(data.servers) && data.servers.length > 0),
-      servers: Array.isArray(data.servers) ? data.servers : [],
-      message: data.message,
-    };
   } catch {
-    return { ok: false, servers: [], message: 'تعذّر تشغيل القناة حالياً.' };
+    // Fallback to direct live stream URLs cached from iptv-org.github.io
   }
+
+  if (directLiveStreamsCache.size === 0) {
+    await fetchDirectLiveDataset();
+  }
+  const directCandidates = directLiveStreamsCache.get(channelId) || [];
+  if (directCandidates.length > 0) {
+    return {
+      ok: true,
+      servers: directCandidates.map((cand, idx) => ({
+        id: `live-direct-${idx + 1}`,
+        label: `سيرفر ${toArabicDigits(idx + 1)}`,
+        embedUrl: cand.url,
+        type: 'hls' as const,
+      })),
+      message: 'البث جاهز للتشغيل.',
+    };
+  }
+
+  return { ok: false, servers: [], message: 'تعذّر تشغيل القناة حالياً.' };
 }
