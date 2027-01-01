@@ -250,6 +250,20 @@ export function VideoPlayerModal({
     return () => window.clearTimeout(timer);
   }, [target.episode.id, loadingServers]);
 
+  // Intelligent auto-server failover based on network buffering stall duration (> 4.5s)
+  useEffect(() => {
+    if (!videoBuffering || !isPlaying || isIframeFallback || activeServerIdx + 1 >= servers.length) {
+      return;
+    }
+    const failoverTimer = window.setTimeout(() => {
+      if (videoBuffering && activeServerIdx + 1 < servers.length) {
+        setActiveServerIdx((idx) => idx + 1);
+        setVideoBuffering(false);
+      }
+    }, 4500);
+    return () => window.clearTimeout(failoverTimer);
+  }, [videoBuffering, isPlaying, isIframeFallback, activeServerIdx, servers.length]);
+
   // Resolve playback streams for the active episode or live channel
   useEffect(() => {
     didSeekInitialRef.current = null;

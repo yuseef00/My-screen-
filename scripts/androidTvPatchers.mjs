@@ -157,6 +157,20 @@ export function patchAndroidAppBuildGradle(rawBuildGradle) {
     );
   }
 
+  if (!gradle.includes('signingConfigs')) {
+    gradle = gradle.replace(
+      /android\s*\{/,
+      `android {\n    signingConfigs {\n        release {\n            storeFile file('release.keystore')\n            storePassword 'shashty123456'\n            keyAlias 'shashty'\n            keyPassword 'shashty123456'\n        }\n    }`
+    );
+  }
+
+  if (!gradle.includes('signingConfig signingConfigs.release')) {
+    gradle = gradle.replace(
+      /buildTypes\s*\{[\s\S]*?release\s*\{/,
+      (match) => `${match}\n            signingConfig signingConfigs.release`
+    );
+  }
+
   return gradle;
 }
 

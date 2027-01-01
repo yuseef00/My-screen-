@@ -23,6 +23,7 @@ import {
 } from '../utils/catalogLogic';
 import { normalizeRemoteAction } from '../utils/tvPlatform';
 import type { AnnouncementRecord } from '../utils/appUpdates';
+import type { SmartNotificationRecord } from '../utils/smartNotifications';
 import type {
   FavoriteEpisodeUpdate,
   MediaItem,
@@ -39,6 +40,7 @@ interface TopBarProps {
   searchQuery: string;
   favoriteUpdates: FavoriteEpisodeUpdate[];
   announcements?: AnnouncementRecord[];
+  smartNotification?: SmartNotificationRecord | null;
   onNavigateHome: () => void;
   onNavigateSection: (section: Exclude<SectionId, 'home'>) => void;
   onNavigateSettings: () => void;
@@ -66,6 +68,7 @@ export function TopBar({
   searchQuery,
   favoriteUpdates,
   announcements = [],
+  smartNotification = null,
   onNavigateHome,
   onNavigateSection,
   onNavigateSettings,
@@ -235,6 +238,42 @@ export function TopBar({
                         <p className="text-xs text-ink/90 leading-relaxed">{ann.message}</p>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {smartNotification && (
+                  <div className="p-3 rounded-xl accent-bg-soft border flex items-center gap-3 text-right">
+                    <div className="relative w-12 h-16 rounded-lg overflow-hidden shrink-0 bg-[#090F15] border border-white/10 shadow-md">
+                      <PosterArtwork
+                        src={smartNotification.posterUrl}
+                        alt=""
+                        theme={{ from: '#0b2230', via: '#193545', to: '#0a0f12', accent: '#38bdf8', motif: 'dune' }}
+                        className="w-full h-full"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1 flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-label font-bold accent-text truncate">
+                          {smartNotification.title}
+                        </span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full surface-elevated text-muted tabular-nums shrink-0">
+                          {smartNotification.timeLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-ink leading-relaxed line-clamp-2">
+                        {smartNotification.tagline}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          onOpenDetail(smartNotification.itemId);
+                        }}
+                        className="tv-focus self-start mt-1 px-3 py-1 rounded-full accent-bg text-xs font-bold cursor-pointer"
+                      >
+                        شاهد الآن
+                      </button>
+                    </div>
                   </div>
                 )}
 

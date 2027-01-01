@@ -76,13 +76,16 @@ test('patchAndroidAppBuildGradle and patchAndroidVariablesGradle support 32/64-b
   const patchedVars = patchAndroidVariablesGradle(sampleVariables);
   assert.equal(patchedVars.includes('minSdkVersion = 23'), true);
 
-  const sampleGradle = `android {\n    compileSdk rootProject.ext.compileSdkVersion\n    defaultConfig {\n        applicationId "com.shashty.tv"\n    }\n}`;
+  const sampleGradle = `android {\n    compileSdk rootProject.ext.compileSdkVersion\n    defaultConfig {\n        applicationId "com.shashty.tv"\n    }\n    buildTypes {\n        release {\n            minifyEnabled false\n        }\n    }\n}`;
   const patchedGradle = patchAndroidAppBuildGradle(sampleGradle);
   assert.equal(patchedGradle.includes('"armeabi-v7a"'), true);
   assert.equal(patchedGradle.includes('"arm64-v8a"'), true);
   assert.equal(patchedGradle.includes('"x86"'), true);
   assert.equal(patchedGradle.includes('"x86_64"'), true);
   assert.equal(patchedGradle.includes('enable false'), true);
+  assert.equal(patchedGradle.includes('signingConfigs'), true);
+  assert.equal(patchedGradle.includes('release.keystore'), true);
+  assert.equal(patchedGradle.includes('signingConfig signingConfigs.release'), true);
 });
 
 test('patchMainActivityJava injects WebView D-Pad focus, autoplay, and Back handling', () => {

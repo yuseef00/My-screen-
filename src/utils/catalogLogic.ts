@@ -315,10 +315,13 @@ const NAV_NOISE_PATTERNS = [
   /(موقع قرمزي|موقع كرمزي|موقع لاروزا|فيديو لاروزا|موقع لازورا|فيديو لازورا|قصه عشق|قصة عشق|برستيج|تليجرام|انستغرام|فيسبوك|تويتر|يوتيوب)/i,
 ];
 
+const NOISE_KEYWORDS = /(قريبا|قريبآ|قادم|إعلان|اعلان|coming|soon|teaser|trailer|الحلقة 0|ح 0)/i;
+
 function isSiteNoiseTitle(normalizedTitle: string): boolean {
-  if (normalizedTitle.length < 6) return true;
+  if (normalizedTitle.length < 5) return true;
   if (NAV_NOISE_PATTERNS.some((re) => re.test(normalizedTitle))) return true;
-  if (normalizedTitle.length < 10 && !/(مسلسل|فيلم|حلقه)/.test(normalizedTitle)) {
+  if (NOISE_KEYWORDS.test(normalizedTitle)) return true;
+  if (normalizedTitle.length < 8 && !/(مسلسل|فيلم|حلقه|الحلقه)/.test(normalizedTitle)) {
     return true;
   }
   return false;

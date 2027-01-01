@@ -61,7 +61,7 @@ export function PosterArtwork({
       }
     >
       {!loaded && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
+        <div className="absolute inset-0 flex flex-col items-center justify-center p-3">
           <svg
             viewBox="0 0 240 240"
             className="absolute inset-0 w-full h-full opacity-20"
@@ -80,8 +80,12 @@ export function PosterArtwork({
               fillOpacity="0.35"
             />
           </svg>
-          <div style={{ color: theme.accent }}>
-            <MotifIcon motif={theme.motif} />
+          <div className="relative w-12 h-12 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#070C12]/90 border border-[#4CD7F6]/45 shadow-xl flex items-center justify-center">
+            <img
+              src={resolveStaticAssetUrl('/assets/aistudio/1000527841_9d80364f.png')}
+              alt=""
+              className="w-full h-full object-contain p-1 opacity-80"
+            />
           </div>
         </div>
       )}
