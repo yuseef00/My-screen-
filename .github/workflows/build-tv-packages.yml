@@ -59,16 +59,18 @@ jobs:
           ./node_modules/.bin/cap sync android
           node scripts/prepare-android-tv.mjs
 
-      - name: Build Android APK
+      - name: Build & Sign Release Android APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Prepare APK artifact
-        run: |
+          ./gradlew assembleRelease --no-daemon
+          cd ..
           mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/shashty-android-tv.apk
+          keytool -genkey -v -keystore release.keystore -alias shashty -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Shashty, OU=TV, O=Shashty, L=Damascus, S=Syria, C=SY"
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+          $BUILD_TOOLS/zipalign -v -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk release-apk/aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks release.keystore --ks-pass pass:123456 --key-pass pass:123456 --v1-signing-enabled true --v2-signing-enabled true --out release-apk/shashty-android-tv.apk release-apk/aligned.apk
+          rm -f release-apk/aligned.apk release.keystore
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
