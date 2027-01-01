@@ -40,6 +40,8 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "vite-plugin-pwa": "^2.0.0"
+    "vite-plugin-pwa": "^2.0.0",
+    "@vitejs/plugin-legacy": "^6.0.0",
+    "terser": "^5.36.0"
   }
 }
