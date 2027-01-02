@@ -302,10 +302,20 @@ const DEFAULT_FALLBACK_THEMES: PosterTheme[] = [
 function stripHtmlTags(raw: string): string {
   return raw
     .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -813,12 +823,13 @@ export function parseExternalHtmlCatalog(
 }
 
 export function extractEpisodeNumberFromTitle(title: string, fallback = 1): number {
-  const m = title.match(/(?:الحلقه|الحلقة|حلقه|حلقة)\s*(\d+)/i);
+  const normalizedDigits = title.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  const m = normalizedDigits.match(/(?:الحلقه|الحلقة|حلقه|حلقة|ep(?:isode)?)\s*\.?\s*(\d{1,4})/i);
   if (m) {
     const n = Number(m[1]);
     if (Number.isFinite(n) && n > 0) return n;
   }
-  const trailing = title.match(/\b(\d{1,3})\s*$/);
+  const trailing = normalizedDigits.match(/\b(\d{1,3})\s*$/);
   if (trailing) {
     const n = Number(trailing[1]);
     if (Number.isFinite(n) && n > 0) return n;
@@ -1211,7 +1222,7 @@ export function extractKrmzePlayerEmbeds(
     const raw = m[1].startsWith('//') ? `https:${m[1]}` : m[1];
     const safe = sanitizeMediaUrl(raw);
     if (!safe || seenIframes.has(safe)) continue;
-    if (/(doubleclick|googlesyndication|googletagmanager|popads|adsterra|youtube-nocookie\.com\/embed)/i.test(safe)) {
+    if (/(doubleclick|googlesyndication|googletagmanager|popads|adsterra|exoclick|juicyads|hilltopads|propellerads|onclickads|youtube-nocookie\.com\/embed)/i.test(safe)) {
       continue;
     }
     if (baseOriginPath && safe.startsWith(baseOriginPath) && /[?&]serv=0\b/i.test(safe)) {
@@ -1397,7 +1408,7 @@ export function parseLarozaaPlayServers(html: string): PlaybackServer[] {
     const safe = sanitizeMediaUrl(raw.startsWith('//') ? `https:${raw}` : raw);
     if (!safe || seen.has(safe)) continue;
     // Skip obvious ad/tracker frames
-    if (/(doubleclick|googlesyndication|googletagmanager|popads|adsterra)/i.test(safe)) {
+    if (/(doubleclick|googlesyndication|googletagmanager|popads|adsterra|exoclick|juicyads|hilltopads|propellerads|onclickads|betting|casino)/i.test(safe)) {
       continue;
     }
     seen.add(safe);

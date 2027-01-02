@@ -2,15 +2,27 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import {
   ALLOWED_SOURCES,
   applyApiCorsHeaders,
+  checkApiRateLimit,
   fetchSourceCatalog,
+  getSourceHealthReport,
   isAllowedSourceId,
   readQueryParam,
   sendJson,
   toArabicDigits,
+  validateMirrorHostname,
 } from '../../lib/catalogBackend.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (applyApiCorsHeaders(req, res)) return;
+  if (!checkApiRateLimit(req, 'sources', 45)) {
+    sendJson(res, 429, {
+      ok: false,
+      usedFallback: true,
+      message: 'يرجى الانتظار قليلاً قبل إعادة التحديث.',
+      items: [],
+    });
+    return;
+  }
 
   const rawSource = readQueryParam(req, 'source');
   if (!isAllowedSourceId(rawSource)) {
@@ -23,8 +35,24 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
+  const rawMirror = readQueryParam(req, 'mirror').trim();
+  let mirrorHost: string | null = null;
+  if (rawMirror) {
+    mirrorHost = validateMirrorHostname(rawMirror);
+    if (!mirrorHost) {
+      sendJson(res, 400, {
+        ok: false,
+        usedFallback: true,
+        message: 'نطاق المصدر البديل غير صالح.',
+        items: [],
+      });
+      return;
+    }
+  }
+
   const config = ALLOWED_SOURCES[rawSource];
-  const items = await fetchSourceCatalog(rawSource);
+  const items = await fetchSourceCatalog(rawSource, { mirrorHost });
+  const report = getSourceHealthReport(rawSource);
 
   if (items.length === 0) {
     sendJson(res, 200, {
@@ -37,6 +65,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       message: 'تعذّر التحديث حالياً.',
       fetchedAt: Date.now(),
       items: [],
+      ...(report ? { healthStatus: report.status } : {}),
     });
     return;
   }
@@ -51,5 +80,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     message: `تم التحديث بنجاح (${toArabicDigits(items.length)} عمل).`,
     fetchedAt: Date.now(),
     items,
+    ...(report ? { healthStatus: report.status } : {}),
   });
 }

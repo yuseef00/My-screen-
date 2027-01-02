@@ -319,3 +319,205 @@ export async function fetchSubscribersSummary(): Promise<SubscriberSummary[]> {
     handleFirestoreError(err, OperationType.LIST, 'users');
   }
 }
+
+export type SourceHealthStatusClient = 'healthy' | 'degraded' | 'changed' | 'blocked' | 'offline';
+
+export interface SourceDriftReportClient {
+  source: 'krmze' | 'krmzi' | 'lazora' | 'larozaa';
+  label: string;
+  defaultHost: string;
+  activeHost: string;
+  status: SourceHealthStatusClient;
+  itemCount: number;
+  posterCoverage: number;
+  feedsTotal: number;
+  feedsOk: number;
+  feedsBlocked: number;
+  feedsRedirected: number;
+  usedFallbackParser: boolean;
+  usedStaleCache: boolean;
+  detectedRedirectHost?: string;
+  lastCheckedAt: number;
+  latencyMs: number;
+  signatureHash?: string;
+  previousSignatureHash?: string;
+  changes: string[];
+}
+
+export interface SourceHealthSummaryClient {
+  ok: boolean;
+  checkedAt: number;
+  totalSources: number;
+  healthyCount: number;
+  degradedCount: number;
+  changedCount: number;
+  blockedCount: number;
+  offlineCount: number;
+  hasAnyDrift: boolean;
+  reports: SourceDriftReportClient[];
+}
+
+export interface SourceMirrorConfigRecord {
+  sourceId: 'krmze' | 'krmzi' | 'lazora' | 'larozaa';
+  mirrorHost: string;
+  enabled: boolean;
+  notes: string;
+  updatedBy: string;
+  updatedAtMs: number;
+}
+
+const VALID_SOURCE_IDS = new Set(['krmze', 'krmzi', 'lazora', 'larozaa']);
+const MIRROR_HOST_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+
+export function normalizeClientMirrorHost(raw: string): string | null {
+  let candidate = raw.trim().toLowerCase();
+  if (!candidate) return '';
+  if (/^https?:\/\//i.test(candidate)) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.username || parsed.password || parsed.port) return null;
+      if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) return null;
+      candidate = parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+  candidate = candidate.replace(/\.+$/, '');
+  if (!candidate || candidate.length > 253) return null;
+  if (candidate === 'localhost' || /\.(local|internal|lan|arpa|localhost|invalid|test|example)$/.test(candidate)) {
+    return null;
+  }
+  if (/^\d+(?:\.\d+){1,3}$/.test(candidate)) return null;
+  if (!MIRROR_HOST_RE.test(candidate)) return null;
+  return candidate;
+}
+
+export async function fetchSourceConfigs(): Promise<Record<string, SourceMirrorConfigRecord>> {
+  const result: Record<string, SourceMirrorConfigRecord> = {};
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'sourceConfigs'), limit(10))
+    );
+    for (const d of snap.docs) {
+      if (!VALID_SOURCE_IDS.has(d.id)) continue;
+      const data = d.data() as Record<string, unknown>;
+      result[d.id] = {
+        sourceId: d.id as SourceMirrorConfigRecord['sourceId'],
+        mirrorHost: typeof data.mirrorHost === 'string' ? data.mirrorHost : '',
+        enabled: data.enabled !== false,
+        notes: typeof data.notes === 'string' ? data.notes : '',
+        updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+        updatedAtMs: toMs(data.updatedAt),
+      };
+    }
+  } catch {
+    // Public/admin fallback: silently use adapter defaults if offline or rules not yet deployed
+  }
+  return result;
+}
+
+export async function fetchEnabledSourceMirrors(): Promise<Partial<Record<'krmze' | 'krmzi' | 'lazora' | 'larozaa', { mirrorHost: string; enabled: boolean }>>> {
+  const result: Partial<Record<'krmze' | 'krmzi' | 'lazora' | 'larozaa', { mirrorHost: string; enabled: boolean }>> = {};
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'sourceConfigs'), where('enabled', '==', true), limit(10))
+    );
+    for (const d of snap.docs) {
+      if (!VALID_SOURCE_IDS.has(d.id)) continue;
+      const data = d.data() as Record<string, unknown>;
+      result[d.id as 'krmze' | 'krmzi' | 'lazora' | 'larozaa'] = {
+        mirrorHost: typeof data.mirrorHost === 'string' ? data.mirrorHost : '',
+        enabled: data.enabled !== false,
+      };
+    }
+  } catch {
+    // Ignore when offline or before rules deploy
+  }
+  return result;
+}
+
+export async function saveSourceMirrorConfig(
+  uid: string,
+  input: {
+    sourceId: SourceMirrorConfigRecord['sourceId'];
+    mirrorHost: string;
+    enabled: boolean;
+    notes?: string;
+  }
+): Promise<{ ok: true; config: SourceMirrorConfigRecord } | { ok: false; error: string }> {
+  if (!VALID_SOURCE_IDS.has(input.sourceId)) {
+    return { ok: false, error: 'معرّف المصدر غير صالح.' };
+  }
+  const normalizedHost = normalizeClientMirrorHost(input.mirrorHost);
+  if (normalizedHost === null) {
+    return { ok: false, error: 'صيغة النطاق غير صالحة. أدخل نطاقاً فقط مثل example.com بدون مسار.' };
+  }
+  const notes = (input.notes || '').trim().slice(0, 240);
+  try {
+    const ref = doc(db, 'sourceConfigs', input.sourceId);
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        mirrorHost: normalizedHost,
+        enabled: input.enabled,
+        notes,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        sourceId: input.sourceId,
+        mirrorHost: normalizedHost,
+        enabled: input.enabled,
+        notes,
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      ok: true,
+      config: {
+        sourceId: input.sourceId,
+        mirrorHost: normalizedHost,
+        enabled: input.enabled,
+        notes,
+        updatedBy: uid,
+        updatedAtMs: Date.now(),
+      },
+    };
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) {
+      return { ok: false, error: 'تعذّر الحفظ. تحقق من الاتصال بالإنترنت.' };
+    }
+    handleFirestoreError(err, OperationType.WRITE, `sourceConfigs/${input.sourceId}`);
+  }
+}
+
+export async function fetchSourcesHealthSummary(
+  apiBaseUrl: string,
+  probe = false
+): Promise<SourceHealthSummaryClient | null> {
+  try {
+    const res = await fetch(`${apiBaseUrl}${probe ? '?probe=1' : ''}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<SourceHealthSummaryClient>;
+    if (!data || !Array.isArray(data.reports)) return null;
+    return {
+      ok: Boolean(data.ok),
+      checkedAt: typeof data.checkedAt === 'number' ? data.checkedAt : Date.now(),
+      totalSources: typeof data.totalSources === 'number' ? data.totalSources : data.reports.length,
+      healthyCount: typeof data.healthyCount === 'number' ? data.healthyCount : 0,
+      degradedCount: typeof data.degradedCount === 'number' ? data.degradedCount : 0,
+      changedCount: typeof data.changedCount === 'number' ? data.changedCount : 0,
+      blockedCount: typeof data.blockedCount === 'number' ? data.blockedCount : 0,
+      offlineCount: typeof data.offlineCount === 'number' ? data.offlineCount : 0,
+      hasAnyDrift: Boolean(data.hasAnyDrift),
+      reports: data.reports,
+    };
+  } catch {
+    return null;
+  }
+}

@@ -151,7 +151,7 @@ export function HomeView({
       {/* Atmospheric Frosted TV Hero Banner */}
       <section
         aria-label="العرض الرئيسي"
-        className="relative rounded-[28px] overflow-hidden bg-[#090F15] border border-[#4CD7F6]/35 shadow-2xl min-h-[290px] sm:min-h-[320px] flex items-center"
+        className="relative rounded-[28px] overflow-hidden bg-[#080E14] border border-white/10 shadow-[0_24px_60px_rgba(0,0,0,0.48)] min-h-[300px] sm:min-h-[340px] lg:min-h-[380px] flex items-center"
       >
         {/* Full-bleed atmospheric backdrop */}
         <div className="absolute inset-0 overflow-hidden" aria-hidden="true">
@@ -159,62 +159,70 @@ export function HomeView({
             src={featured.backdropUrl || featured.posterUrl}
             alt=""
             theme={featured.posterTheme}
-            className="w-full h-full scale-105 opacity-45"
+            className="w-full h-full scale-105 opacity-50"
             imgClassName="object-center"
           />
           <div
             className="absolute inset-0"
             style={{
               background:
-                'linear-gradient(to left, rgba(9,15,21,0.96) 0%, rgba(9,15,21,0.82) 48%, rgba(9,15,21,0.38) 100%)',
+                'linear-gradient(to left, rgba(8,14,20,0.97) 0%, rgba(8,14,20,0.86) 44%, rgba(8,14,20,0.34) 100%)',
             }}
           />
           <div
             className="absolute inset-0"
             style={{
               background:
-                'linear-gradient(to top, rgba(14,20,26,0.92) 0%, rgba(14,20,26,0) 45%, rgba(9,15,21,0.5) 100%)',
+                'linear-gradient(to top, rgba(8,14,20,0.94) 0%, rgba(8,14,20,0.12) 48%, rgba(8,14,20,0.5) 100%)',
             }}
           />
         </div>
 
-        <div className="relative z-10 w-full p-5 sm:p-7 lg:p-9 grid grid-cols-1 md:grid-cols-12 gap-5 lg:gap-8 items-center">
-          {/* Right (RTL Start): Title, badges, description, CTAs */}
-          <div className="md:col-span-8 flex flex-col gap-3 sm:gap-3.5 order-2 md:order-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="px-3.5 py-1 rounded-full bg-[#06B6D4]/20 backdrop-blur-md border border-[#4CD7F6]/50 text-[#4CD7F6] text-xs font-label font-semibold">
+        <div className="relative z-10 w-full p-5 sm:p-8 lg:p-11 grid grid-cols-1 md:grid-cols-12 gap-6 lg:gap-10 items-center">
+          {/* Right (RTL Start): Title, clean unboxed metadata, description, CTAs */}
+          <div className="md:col-span-8 flex flex-col gap-3.5 sm:gap-4 order-2 md:order-1">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm text-[#BCC9CD]">
+              <span className="font-label font-bold text-[#4CD7F6]">
                 اختيار اليوم
               </span>
-              <span className="inline-flex items-center gap-1 text-[#FFB873] text-xs sm:text-sm font-bold tabular-nums">
+              <span aria-hidden="true" className="opacity-45">·</span>
+              <span className="inline-flex items-center gap-1 text-[#FFB873] font-bold tabular-nums">
                 <Star className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                 {formatRatingArabic(featured.rating)}
               </span>
-              <span className="text-xs sm:text-sm text-[#BCC9CD]">
-                {featured.genre} · {toArabicDigits(featured.year)}
-              </span>
+              <span aria-hidden="true" className="opacity-45">·</span>
+              <span>{featured.genre}</span>
+              <span aria-hidden="true" className="opacity-45">·</span>
+              <span className="tabular-nums">{toArabicDigits(featured.year)}</span>
+              {featured.quality && (
+                <>
+                  <span aria-hidden="true" className="opacity-45">·</span>
+                  <span>{featured.quality}</span>
+                </>
+              )}
             </div>
 
-            <h1 className="font-display font-extrabold text-2xl sm:text-4xl lg:text-[42px] text-[#DDE3EC] leading-tight [text-wrap:balance]">
+            <h1 className="font-display font-extrabold text-2xl sm:text-4xl lg:text-[46px] text-[#F1F5F9] leading-[1.15] [text-wrap:balance] drop-shadow-sm">
               {featured.title}
             </h1>
 
-            <p className="text-xs sm:text-sm lg:text-base text-[#BCC9CD] leading-relaxed line-clamp-2 max-w-[56ch]">
+            <p className="text-xs sm:text-sm lg:text-base text-[#CBD5E1]/90 leading-relaxed line-clamp-2 max-w-[56ch]">
               {featured.description}
             </p>
 
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => onPlayItem(featured)}
-                className="tv-focus inline-flex items-center gap-2 px-6 py-2.5 sm:py-3 rounded-full bg-[#06B6D4] text-[#00424F] font-label font-bold text-sm hover:opacity-95 active:scale-95 transition-all shadow-lg cursor-pointer"
+                className="tv-focus inline-flex items-center gap-2 px-7 py-3 rounded-full bg-[#06B6D4] text-[#00343F] font-label font-bold text-sm sm:text-base hover:bg-[#22D3EE] active:scale-[0.98] transition-all shadow-[0_10px_28px_rgba(6,182,212,0.3)] cursor-pointer whitespace-nowrap"
               >
-                <PlayCircle className="w-5 h-5" strokeWidth={2.2} aria-hidden="true" />
+                <PlayCircle className="w-5 h-5" strokeWidth={2.3} aria-hidden="true" />
                 <span>شاهد الآن</span>
               </button>
               <button
                 type="button"
                 onClick={() => onOpenDetail(featured.id)}
-                className="tv-focus inline-flex items-center gap-1.5 px-5 py-2.5 sm:py-3 rounded-full bg-[#1A2027]/70 backdrop-blur-xl border border-[#4CD7F6]/35 text-[#DDE3EC] font-label font-semibold text-sm hover:border-[#4CD7F6]/75 transition-colors cursor-pointer"
+                className="tv-focus inline-flex items-center gap-1.5 px-6 py-3 rounded-full bg-white/10 backdrop-blur-xl border border-white/20 text-[#F1F5F9] font-label font-semibold text-sm sm:text-base hover:bg-white/15 hover:border-white/35 transition-all cursor-pointer whitespace-nowrap"
               >
                 <span>تفاصيل الحلقات</span>
                 <ChevronLeft className="w-4 h-4" aria-hidden="true" />
@@ -228,7 +236,7 @@ export function HomeView({
               type="button"
               onClick={() => onOpenDetail(featured.id)}
               aria-label={`فتح ${featured.title}`}
-              className="tv-focus relative rounded-[20px] overflow-hidden border border-[#4CD7F6]/45 shadow-2xl bg-[#090F15] cursor-pointer max-w-[152px] sm:max-w-[180px] lg:max-w-[200px] w-full aspect-[3/4] shrink-0 group"
+              className="tv-focus relative rounded-[22px] overflow-hidden border border-white/15 shadow-[0_24px_50px_rgba(0,0,0,0.6)] bg-[#090F15] cursor-pointer max-w-[158px] sm:max-w-[190px] lg:max-w-[218px] w-full aspect-[3/4] shrink-0 group"
             >
               <PosterArtwork
                 src={featured.posterUrl || featured.backdropUrl}

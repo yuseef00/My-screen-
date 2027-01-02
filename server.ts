@@ -6,14 +6,19 @@ import dotenv from 'dotenv';
 import {
   ALLOWED_SOURCES,
   applyApiCorsHeaders,
+  checkApiRateLimit,
   fetchSourceCatalog,
   getLiveChannelsDataset,
   getLiveResolvePayload,
   getPlayerResolvePayload,
   getSeriesEpisodesPayload,
+  getSourceHealthReport,
+  getStoredSourceHealthSummary,
   handleHlsProxy,
   handleImageProxy,
   isAllowedSourceId,
+  runSourcesHealthCheck,
+  validateMirrorHostname,
 } from './lib/catalogBackend';
 import { toArabicDigits } from './src/utils/catalogLogic';
 
@@ -28,6 +33,14 @@ async function startServer() {
 
   app.use(express.json({ limit: '256kb' }));
 
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    next();
+  });
+
   app.use('/api', (req, res, next) => {
     if (applyApiCorsHeaders(req, res)) return;
     next();
@@ -38,17 +51,34 @@ async function startServer() {
   });
 
   app.get('/api/image-proxy', async (req, res) => {
+    if (!checkApiRateLimit(req, 'img', 180)) {
+      res.status(429).end();
+      return;
+    }
     const token = typeof req.query.t === 'string' ? req.query.t : '';
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     await handleImageProxy(req, res, token, rawUrl);
   });
 
   app.get('/api/hls-proxy', async (req, res) => {
+    if (!checkApiRateLimit(req, 'hls', 360)) {
+      res.status(429).end();
+      return;
+    }
     const token = typeof req.query.t === 'string' ? req.query.t : '';
     await handleHlsProxy(req, res, token);
   });
 
   app.get('/api/sources/fetch', async (req, res) => {
+    if (!checkApiRateLimit(req, 'sources', 45)) {
+      res.status(429).json({
+        ok: false,
+        usedFallback: true,
+        message: 'يرجى الانتظار قليلاً قبل إعادة التحديث.',
+        items: [],
+      });
+      return;
+    }
     const rawSource = req.query.source;
     if (!isAllowedSourceId(rawSource)) {
       res.status(400).json({
@@ -60,8 +90,24 @@ async function startServer() {
       return;
     }
 
+    const rawMirror = typeof req.query.mirror === 'string' ? req.query.mirror.trim() : '';
+    let mirrorHost: string | null = null;
+    if (rawMirror) {
+      mirrorHost = validateMirrorHostname(rawMirror);
+      if (!mirrorHost) {
+        res.status(400).json({
+          ok: false,
+          usedFallback: true,
+          message: 'نطاق المصدر البديل غير صالح.',
+          items: [],
+        });
+        return;
+      }
+    }
+
     const config = ALLOWED_SOURCES[rawSource];
-    const items = await fetchSourceCatalog(rawSource);
+    const items = await fetchSourceCatalog(rawSource, { mirrorHost });
+    const report = getSourceHealthReport(rawSource);
 
     if (items.length === 0) {
       res.json({
@@ -74,6 +120,7 @@ async function startServer() {
         message: 'تعذّر التحديث حالياً.',
         fetchedAt: Date.now(),
         items: [],
+        ...(report ? { healthStatus: report.status } : {}),
       });
       return;
     }
@@ -88,10 +135,40 @@ async function startServer() {
       message: `تم التحديث بنجاح (${toArabicDigits(items.length)} عمل).`,
       fetchedAt: Date.now(),
       items,
+      ...(report ? { healthStatus: report.status } : {}),
     });
   });
 
+  app.get('/api/sources/health', async (req, res) => {
+    if (!checkApiRateLimit(req, 'sources-health', 20)) {
+      res.status(429).json({
+        ok: false,
+        message: 'يرجى الانتظار قليلاً قبل إعادة الفحص.',
+      });
+      return;
+    }
+    const probe = req.query.probe === '1' || req.query.probe === 'true';
+    try {
+      const summary = probe
+        ? await runSourcesHealthCheck(undefined, true)
+        : getStoredSourceHealthSummary();
+      res.json({
+        ok: true,
+        ...summary,
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        message: 'تعذّر فحص حالة المصادر حالياً.',
+      });
+    }
+  });
+
   app.get('/api/series/episodes', async (req, res) => {
+    if (!checkApiRateLimit(req, 'episodes', 60)) {
+      res.status(429).json({ ok: false, episodes: [], message: 'يرجى الانتظار قليلاً.' });
+      return;
+    }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawAlts = Array.isArray(req.query.alt)
       ? req.query.alt.filter((v): v is string => typeof v === 'string')
@@ -103,6 +180,10 @@ async function startServer() {
   });
 
   app.get('/api/player/resolve', async (req, res) => {
+    if (!checkApiRateLimit(req, 'player', 60)) {
+      res.status(429).json({ ok: false, servers: [], message: 'يرجى الانتظار قليلاً.' });
+      return;
+    }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const result = await getPlayerResolvePayload(rawUrl);
     res.status(result.status).json(result.body);
@@ -132,6 +213,10 @@ async function startServer() {
   });
 
   app.get('/api/live/resolve', async (req, res) => {
+    if (!checkApiRateLimit(req, 'live-resolve', 60)) {
+      res.status(429).json({ ok: false, servers: [], message: 'يرجى الانتظار قليلاً.' });
+      return;
+    }
     const channelId = typeof req.query.id === 'string' ? req.query.id : '';
     const result = await getLiveResolvePayload(channelId);
     res.status(result.status).json(result.body);

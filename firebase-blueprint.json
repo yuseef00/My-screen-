@@ -320,6 +320,51 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SourceMirrorConfig": {
+      "title": "SourceMirrorConfig",
+      "description": "Dynamic mirror hostname and enable toggle per upstream catalog source, writable only by verified admins.",
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "enum": ["krmze", "krmzi", "lazora", "larozaa"],
+          "description": "Catalog source adapter identifier."
+        },
+        "mirrorHost": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 253,
+          "description": "Optional bare HTTPS mirror hostname (empty string uses adapter default host)."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this source is enabled globally for catalog syncing."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional admin note about the latest mirror change."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the admin who last saved this config."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "sourceId",
+        "mirrorHost",
+        "enabled",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -346,6 +391,10 @@
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/GlobalAnnouncement" },
       "description": "Publicly readable global announcements; admin-only writes."
+    },
+    "/sourceConfigs/{sourceId}": {
+      "schema": { "$ref": "#/entities/SourceMirrorConfig" },
+      "description": "Publicly readable active mirror domain configurations per source; verified admin-only writes."
     }
   }
 }

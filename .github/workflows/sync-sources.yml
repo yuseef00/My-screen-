@@ -1,0 +1,43 @@
+name: Sync & Check Sources
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE_MIRROR_KRMZE: ${{ vars.SOURCE_MIRROR_KRMZE }}
+      SOURCE_MIRROR_KRMZI: ${{ vars.SOURCE_MIRROR_KRMZI }}
+      SOURCE_MIRROR_LAZORA: ${{ vars.SOURCE_MIRROR_LAZORA }}
+      SOURCE_MIRROR_LAROZAA: ${{ vars.SOURCE_MIRROR_LAROZAA }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run live source health & drift check
+        run: npx tsx scripts/check-sources.mjs --out=sources-health.json
+
+      - name: Upload source health report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sources-health-report
+          path: sources-health.json
+          retention-days: 14

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  ANDROID_NETWORK_SECURITY_CONFIG_XML,
   patchAndroidAppBuildGradle,
   patchAndroidManifestXml,
   patchAndroidVariablesGradle,
@@ -79,7 +80,16 @@ if (fs.existsSync(stringsPath)) {
   fs.writeFileSync(stringsPath, stringsXml, 'utf8');
 }
 
-// 3. Patch AndroidManifest.xml for Android TV (Leanback + Touchscreen optional + Landscape)
+// 2b. Write Android 9+ network_security_config.xml so HTTP streams & user CAs work cleanly
+const xmlDir = path.join(resDir, 'xml');
+fs.mkdirSync(xmlDir, { recursive: true });
+fs.writeFileSync(
+  path.join(xmlDir, 'network_security_config.xml'),
+  ANDROID_NETWORK_SECURITY_CONFIG_XML,
+  'utf8'
+);
+
+// 3. Patch AndroidManifest.xml for Android 9+ TV (Leanback + Touchscreen optional + Landscape + Network config)
 const manifest = fs.readFileSync(manifestPath, 'utf8');
 fs.writeFileSync(manifestPath, patchAndroidManifestXml(manifest), 'utf8');
 

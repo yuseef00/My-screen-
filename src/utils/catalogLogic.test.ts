@@ -9,6 +9,7 @@ import {
   decodeKrmziPostServers,
   deduplicateCatalogSeries,
   extractDirectStreamUrl,
+  extractEpisodeNumberFromTitle,
   extractKrmzePlayerEmbeds,
   extractSeriesTitleFromEpisode,
   extractSeriesUrlFromKrmzeVideoHtml,
@@ -688,4 +689,16 @@ test('normalizeRemoteAction handles Android TV D-Pad arrows, OK/DPadCenter, and 
   assert.equal(detectTvPlatform('Mozilla/5.0 (Linux; Android 11; Chromecast) AppleWebKit/537.36'), 'android-tv');
 });
 
-
+test('extractEpisodeNumberFromTitle handles Arabic-Indic digits and numeric HTML entity decoding in catalog parsing', () => {
+  assert.equal(extractEpisodeNumberFromTitle('مسلسل الحفرة الحلقة ١٥'), 15);
+  assert.equal(extractEpisodeNumberFromTitle('Drama Ep. 22'), 22);
+  const html = `<div class="kz-card"><a class="kz-card" href="https://krmze.org/video.php?vid=abc123" title="&#1605;&#1587;&#1604;&#1587;&#1604; &#1575;&#1604;&#1605;&#1583;&#1610;&#1606;&#1577;"><span>&#1605;&#1587;&#1604;&#1587;&#1604;</span></a></div>`;
+  const parsed = parseExternalHtmlCatalog(html, 'https://krmze.org/', 'krmze');
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].title, 'مسلسل المدينة');
+  const servers = parseLarozaaPlayServers(
+    '<iframe src="https://exoclick.com/ad"></iframe><iframe src="https://okhd.site/embed/123"></iframe>'
+  );
+  assert.equal(servers.length, 1);
+  assert.equal(servers[0].embedUrl, 'https://okhd.site/embed/123');
+});

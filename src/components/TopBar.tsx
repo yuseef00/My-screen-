@@ -128,7 +128,7 @@ export function TopBar({
 
   return (
     <header className="sticky top-0 z-40 glass-rail border-b app-safe-top">
-      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-3">
+      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3">
         {/* Right (RTL Start): Brand */}
         <div className="flex items-center gap-3 min-w-0">
           <button

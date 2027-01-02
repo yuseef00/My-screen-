@@ -1,4 +1,5 @@
 import { MOCK_CATALOG } from '../data/mockCatalog';
+import { fetchEnabledSourceMirrors, normalizeClientMirrorHost } from './adminService';
 import { resolveApiUrl } from '../utils/apiConfig';
 import { deduplicateCatalogSeries, toArabicDigits } from '../utils/catalogLogic';
 import {
@@ -76,7 +77,10 @@ export const SOURCE_META: Record<SourceId, { label: string; shortNote: string }>
   },
 };
 
-export async function fetchFromSource(source: SourceId): Promise<SourceFetchResult> {
+export async function fetchFromSource(
+  source: SourceId,
+  mirrorHost?: string
+): Promise<SourceFetchResult> {
   const meta = SOURCE_META[source];
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   if (!isOnline) {
@@ -98,13 +102,19 @@ export async function fetchFromSource(source: SourceId): Promise<SourceFetchResu
   const isSlowNet = conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || (conn?.downlink && conn.downlink < 1.2);
   const timeoutMs = isSlowNet ? 15000 : 8000;
 
+  const validatedMirror = mirrorHost ? normalizeClientMirrorHost(mirrorHost) : '';
+  const queryParams = new URLSearchParams({ source });
+  if (validatedMirror) {
+    queryParams.set('mirror', validatedMirror);
+  }
+
   let lastError: Error | null = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), timeoutMs * attempt);
       const response = await fetch(
-        resolveApiUrl(`/api/sources/fetch?source=${encodeURIComponent(source)}`),
+        resolveApiUrl(`/api/sources/fetch?${queryParams.toString()}`),
         {
           method: 'GET',
           headers: { Accept: 'application/json' },
@@ -187,11 +197,16 @@ export async function loadCatalog(
 }> {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   const allSourceIds: SourceId[] = ['krmze', 'krmzi', 'lazora', 'larozaa'];
+  const remoteMirrors = isOnline ? await fetchEnabledSourceMirrors() : {};
   const enabledSources = allSourceIds.filter((s) => activeSources[s] !== false);
   const targetSources: SourceId[] = enabledSources.length > 0 ? enabledSources : allSourceIds;
 
   const [results, liveChannels] = await Promise.all([
-    Promise.all(targetSources.map((source) => fetchFromSource(source))),
+    Promise.all(
+      targetSources.map((source) =>
+        fetchFromSource(source, remoteMirrors[source]?.mirrorHost)
+      )
+    ),
     fetchLiveChannels(),
   ]);
 

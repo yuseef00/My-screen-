@@ -80,6 +80,15 @@ h1, h2, h3, .font-display, .font-headline, .font-title, .font-label {
   position: relative;
   min-height: 100vh;
   background-color: var(--surface-dim);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 85% -10%, rgba(var(--accent-glow-rgb), 0.08), transparent 60%),
+    radial-gradient(ellipse 65% 45% at 10% 100%, rgba(var(--accent-glow-rgb), 0.05), transparent 60%);
+}
+
+html:not(.dark) .tv-ambient-bg {
+  background-image:
+    radial-gradient(ellipse 80% 50% at 85% -10%, rgba(var(--accent-glow-rgb), 0.1), transparent 60%),
+    radial-gradient(ellipse 60% 40% at 5% 100%, rgba(var(--accent-rgb), 0.05), transparent 60%);
 }
 
 /* Frosted-glass TV navigation rail & elevated surfaces */
@@ -92,10 +101,10 @@ h1, h2, h3, .font-display, .font-headline, .font-title, .font-label {
 
 .surface-panel {
   background-color: var(--glass-bg);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .surface-elevated {
@@ -108,10 +117,10 @@ h1, h2, h3, .font-display, .font-headline, .font-title, .font-label {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--border-subtle);
-  box-shadow: var(--card-shadow);
-  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1),
-              border-color 150ms ease-out,
-              box-shadow 150ms ease-out;
+  box-shadow: var(--card-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 160ms ease-out,
+              box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .surface-card:hover,
@@ -120,18 +129,18 @@ html[data-input-mode="remote"] .surface-card:focus,
 html[data-tv-mode="true"] .surface-card:focus {
   border-color: var(--accent);
   box-shadow: var(--card-shadow-hover);
-  transform: translateY(-3px) scale(1.02);
+  transform: translateY(-4px) scale(1.018);
 }
 
 .glass-live-tile {
   background-color: var(--glass-card-bg);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--card-shadow);
-  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1),
-              border-color 150ms ease-out,
-              box-shadow 150ms ease-out;
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--card-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 160ms ease-out,
+              box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .glass-live-tile:hover,
@@ -139,8 +148,8 @@ html[data-tv-mode="true"] .surface-card:focus {
 html[data-input-mode="remote"] .glass-live-tile:focus,
 html[data-tv-mode="true"] .glass-live-tile:focus {
   border-color: var(--accent);
-  box-shadow: 0 14px 32px rgba(var(--accent-glow-rgb), 0.28), 0 0 0 2px var(--accent);
-  transform: translateY(-3px) scale(1.02);
+  box-shadow: 0 16px 36px rgba(var(--accent-glow-rgb), 0.24), 0 0 0 2px var(--accent);
+  transform: translateY(-4px) scale(1.018);
 }
 
 .tv-focus {
@@ -153,7 +162,7 @@ html[data-input-mode="remote"] .tv-focus:focus,
 html[data-tv-mode="true"] .tv-focus:focus {
   outline: 3px solid var(--accent);
   outline-offset: 3px;
-  box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0.34), 0 10px 26px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0.32), 0 12px 28px rgba(0, 0, 0, 0.42);
   z-index: 2;
 }
 

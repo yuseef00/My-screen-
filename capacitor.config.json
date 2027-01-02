@@ -2,12 +2,16 @@
   "appId": "com.shashty.tv",
   "appName": "شاشتي",
   "webDir": "dist",
+  "backgroundColor": "#0E141A",
   "android": {
+    "backgroundColor": "#0E141A",
     "allowMixedContent": true,
     "captureInput": true,
-    "webContentsDebuggingEnabled": false
+    "webContentsDebuggingEnabled": false,
+    "initialFocus": true
   },
   "server": {
+    "hostname": "localhost",
     "androidScheme": "https",
     "cleartext": true
   }

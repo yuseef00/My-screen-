@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
+  Activity,
+  AlertTriangle,
   ArrowRight,
   BadgeCheck,
+  CheckCircle2,
   Clapperboard,
   CloudCheck,
   CloudOff,
   Eye,
   Film,
+  Globe,
   Loader2,
   Megaphone,
   Radio,
   RefreshCw,
+  Save,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -27,11 +32,19 @@ import {
   deleteAppRelease,
   fetchAnnouncements,
   fetchAppReleases,
+  fetchSourceConfigs,
+  fetchSourcesHealthSummary,
   fetchSubscribersSummary,
   publishAppRelease,
+  saveSourceMirrorConfig,
   toggleAnnouncementActive,
+  type SourceDriftReportClient,
+  type SourceHealthStatusClient,
+  type SourceHealthSummaryClient,
+  type SourceMirrorConfigRecord,
   type SubscriberSummary,
 } from '../services/adminService';
+import { SOURCE_META } from '../services/catalogService';
 import { resolveApiUrl, resolveStaticAssetUrl } from '../utils/apiConfig';
 import {
   APP_CURRENT_VERSION,
@@ -42,9 +55,9 @@ import {
   type AppReleaseRecord,
 } from '../utils/appUpdates';
 import { toArabicDigits } from '../utils/catalogLogic';
-import type { MediaItem, SectionId } from '../types/media';
+import type { MediaItem, SectionId, SourceId } from '../types/media';
 
-type AdminTabId = 'updates' | 'content' | 'subscribers' | 'announcements';
+type AdminTabId = 'updates' | 'sources' | 'content' | 'subscribers' | 'announcements';
 
 interface AdminDashboardViewProps {
   authUser: FirebaseUser | null;
@@ -60,7 +73,41 @@ interface AdminDashboardViewProps {
   onToast: (msg: string) => void;
 }
 
-const LOGO_SRC = resolveStaticAssetUrl('/assets/aistudio/jpeg_6e6ea67d.png')!;
+const LOGO_SRC = resolveStaticAssetUrl('/assets/aistudio/1000527841_9d80364f.png')!;
+
+const SOURCE_ORDER: SourceId[] = ['krmze', 'krmzi', 'lazora', 'larozaa'];
+const DEFAULT_SOURCE_HOSTS: Record<SourceId, string> = {
+  krmze: 'krmze.org',
+  krmzi: 'krmzi.org',
+  lazora: 'lazora1.beauty',
+  larozaa: 'larozaa-tv.website',
+};
+
+const HEALTH_STATUS_META: Record<
+  SourceHealthStatusClient,
+  { label: string; badgeClass: string }
+> = {
+  healthy: {
+    label: 'سليم',
+    badgeClass: 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300',
+  },
+  degraded: {
+    label: 'تراجع جزئي',
+    badgeClass: 'bg-amber-500/15 border-amber-400/40 text-amber-200',
+  },
+  changed: {
+    label: 'تغيّر بالبنية',
+    badgeClass: 'bg-orange-500/20 border-orange-400/45 text-orange-200',
+  },
+  blocked: {
+    label: 'محظور مؤقتاً',
+    badgeClass: 'bg-rose-500/15 border-rose-400/40 text-rose-300',
+  },
+  offline: {
+    label: 'غير متصل',
+    badgeClass: 'bg-slate-500/20 border-slate-400/35 text-slate-300',
+  },
+};
 
 function formatDateArabic(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '—';
@@ -122,6 +169,25 @@ export function AdminDashboardView({
   const [savingAnn, setSavingAnn] = useState(false);
   const [annError, setAnnError] = useState<string | null>(null);
 
+  // Source monitoring & dynamic mirror configs state
+  const [sourceConfigs, setSourceConfigs] = useState<Record<string, SourceMirrorConfigRecord>>({});
+  const [mirrorDrafts, setMirrorDrafts] = useState<Record<SourceId, string>>({
+    krmze: '',
+    krmzi: '',
+    lazora: '',
+    larozaa: '',
+  });
+  const [enabledDrafts, setEnabledDrafts] = useState<Record<SourceId, boolean>>({
+    krmze: true,
+    krmzi: true,
+    lazora: true,
+    larozaa: true,
+  });
+  const [healthSummary, setHealthSummary] = useState<SourceHealthSummaryClient | null>(null);
+  const [probingSources, setProbingSources] = useState(false);
+  const [savingSourceId, setSavingSourceId] = useState<SourceId | null>(null);
+  const [sourceError, setSourceError] = useState<string | null>(null);
+
   const activeRelease = useMemo(
     () => releases.find((r) => r.isActive) ?? null,
     [releases]
@@ -159,6 +225,27 @@ export function AdminDashboardView({
     }
   }, []);
 
+  const loadSourcesData = useCallback(async () => {
+    const [configs, health] = await Promise.all([
+      fetchSourceConfigs(),
+      fetchSourcesHealthSummary(resolveApiUrl('/api/sources/health'), false),
+    ]);
+    setSourceConfigs(configs);
+    setMirrorDrafts({
+      krmze: configs.krmze?.mirrorHost || '',
+      krmzi: configs.krmzi?.mirrorHost || '',
+      lazora: configs.lazora?.mirrorHost || '',
+      larozaa: configs.larozaa?.mirrorHost || '',
+    });
+    setEnabledDrafts({
+      krmze: configs.krmze ? configs.krmze.enabled : true,
+      krmzi: configs.krmzi ? configs.krmzi.enabled : true,
+      lazora: configs.lazora ? configs.lazora.enabled : true,
+      larozaa: configs.larozaa ? configs.larozaa.enabled : true,
+    });
+    if (health) setHealthSummary(health);
+  }, []);
+
   const loadAdminData = useCallback(async () => {
     if (!authUser || !isAdmin) return;
     setLoadingReleases(true);
@@ -169,6 +256,7 @@ export function AdminDashboardView({
       fetchAppReleases(),
       fetchAnnouncements(),
       checkServerHealth(),
+      loadSourcesData(),
     ]);
     setReleases(relList);
     onActiveReleaseChanged(relList.find((r) => r.isActive) ?? null);
@@ -186,11 +274,68 @@ export function AdminDashboardView({
     } finally {
       setLoadingSubscribers(false);
     }
-  }, [authUser, checkServerHealth, isAdmin, onActiveReleaseChanged, onAnnouncementsChanged]);
+  }, [authUser, checkServerHealth, isAdmin, loadSourcesData, onActiveReleaseChanged, onAnnouncementsChanged]);
 
   useEffect(() => {
     void loadAdminData();
   }, [loadAdminData]);
+
+  const handleProbeAllSources = async () => {
+    setSourceError(null);
+    setProbingSources(true);
+    try {
+      const summary = await fetchSourcesHealthSummary(resolveApiUrl('/api/sources/health'), true);
+      if (!summary) {
+        setSourceError('تعذّر إتمام الفحص المباشر حالياً.');
+        return;
+      }
+      setHealthSummary(summary);
+      onToast(
+        summary.hasAnyDrift
+          ? 'تم الفحص — تم رصد تغيرات أو ملاحظات في بعض المصادر'
+          : 'تم الفحص — جميع المصادر تعمل بصورة طبيعية'
+      );
+    } finally {
+      setProbingSources(false);
+    }
+  };
+
+  const handleSaveSourceConfig = async (
+    sourceId: SourceId,
+    overrideMirrorHost?: string
+  ) => {
+    if (!authUser) return;
+    setSourceError(null);
+    setSavingSourceId(sourceId);
+    try {
+      const hostValue = overrideMirrorHost !== undefined ? overrideMirrorHost : mirrorDrafts[sourceId];
+      const res = await saveSourceMirrorConfig(authUser.uid, {
+        sourceId,
+        mirrorHost: hostValue,
+        enabled: enabledDrafts[sourceId],
+        notes: overrideMirrorHost ? 'تم اعتماد نطاق التحويل المكتشف تلقائياً' : '',
+      });
+      if (!res.ok) {
+        setSourceError(res.error);
+        return;
+      }
+      setSourceConfigs((prev) => ({ ...prev, [sourceId]: res.config }));
+      setMirrorDrafts((prev) => ({ ...prev, [sourceId]: res.config.mirrorHost }));
+      onToast(`تم حفظ إعدادات ${SOURCE_META[sourceId].label}`);
+    } catch {
+      setSourceError('تعذّر حفظ الإعدادات. تأكد من صلاحيات المدير واتصال الإنترنت.');
+    } finally {
+      setSavingSourceId(null);
+    }
+  };
+
+  const healthBySource = useMemo(() => {
+    const map: Partial<Record<SourceId, SourceDriftReportClient>> = {};
+    for (const r of healthSummary?.reports || []) {
+      map[r.source] = r;
+    }
+    return map;
+  }, [healthSummary]);
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -347,6 +492,7 @@ export function AdminDashboardView({
 
   const navItems: { id: AdminTabId; label: string; icon: typeof Upload }[] = [
     { id: 'updates', label: 'تحديثات التطبيق', icon: Upload },
+    { id: 'sources', label: 'المصادر والمراقبة', icon: Activity },
     { id: 'content', label: 'المحتوى والقنوات', icon: Tv },
     { id: 'subscribers', label: 'المشتركين', icon: Users },
     { id: 'announcements', label: 'الإشعارات العامة', icon: Megaphone },
@@ -408,13 +554,13 @@ export function AdminDashboardView({
         <header className="flex flex-wrap items-center justify-between gap-4 px-4 sm:px-8 py-5 border-b border-[#4CD7F6]/15 bg-[#090F15]/80 backdrop-blur-xl sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <span
-              className="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 bg-[#070C12] border border-[#4CD7F6]/40"
+              className="relative w-11 h-11 rounded-xl overflow-hidden shrink-0 bg-[#070C12] border border-[#4CD7F6]/40 flex items-center justify-center p-1"
               aria-hidden="true"
             >
               <img
                 src={LOGO_SRC}
                 alt=""
-                className="absolute left-1/2 -translate-x-1/2 top-[-12%] w-[185%] h-auto max-w-none pointer-events-none [clip-path:inset(0_0_45%_0)]"
+                className="w-full h-full object-contain pointer-events-none"
               />
             </span>
             <div className="flex flex-col min-w-0">
@@ -768,7 +914,211 @@ export function AdminDashboardView({
             </div>
           )}
 
-          {/* TAB 2: CONTENT & CHANNELS */}
+          {/* TAB 2: SOURCES & AUTOMATIC DRIFT MONITORING */}
+          {activeTab === 'sources' && (
+            <section
+              aria-label="مراقبة المصادر والنطاقات البديلة"
+              className="rounded-[28px] border border-[#4CD7F6]/30 bg-[#1A2027]/65 backdrop-blur-xl p-6 sm:p-8 flex flex-col gap-6"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-col gap-1">
+                  <h2 className="font-headline text-2xl font-bold text-[#DDE3EC]">
+                    مراقبة المصادر واكتشاف التغيرات
+                  </h2>
+                  <p className="font-body text-sm text-[#BCC9CD]">
+                    فحص بنية المواقع تلقائياً وتحديث النطاقات البديلة فوراً دون إعادة بناء التطبيق.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleProbeAllSources()}
+                    disabled={probingSources}
+                    className="tv-focus inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#06B6D4] text-[#003640] hover:bg-[#4CD7F6] font-label text-sm font-extrabold disabled:opacity-60 cursor-pointer"
+                  >
+                    {probingSources ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Activity className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>{probingSources ? 'جارٍ الفحص الشامل...' : 'فحص شامل الآن'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {healthSummary && (
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 py-3 border-y border-[#3D494C]/40 text-sm">
+                  <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold tabular-nums">
+                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                    سليم: {toArabicDigits(healthSummary.healthyCount)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-orange-200 font-semibold tabular-nums">
+                    <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                    تغيّر بالبنية: {toArabicDigits(healthSummary.changedCount)}
+                  </span>
+                  <span className="text-amber-200 font-semibold tabular-nums">
+                    تراجع: {toArabicDigits(healthSummary.degradedCount)}
+                  </span>
+                  <span className="text-rose-300 font-semibold tabular-nums">
+                    محظور: {toArabicDigits(healthSummary.blockedCount)}
+                  </span>
+                  <span className="text-slate-300 font-semibold tabular-nums">
+                    غير متصل: {toArabicDigits(healthSummary.offlineCount)}
+                  </span>
+                </div>
+              )}
+
+              {sourceError && (
+                <div
+                  role="alert"
+                  className="px-4 py-2.5 rounded-xl bg-rose-500/12 border border-rose-400/35 text-rose-300 text-xs sm:text-sm font-semibold"
+                >
+                  {sourceError}
+                </div>
+              )}
+
+              <div className="flex flex-col divide-y divide-[#3D494C]/40">
+                {SOURCE_ORDER.map((sourceId) => {
+                  const report = healthBySource[sourceId];
+                  const statusMeta = HEALTH_STATUS_META[report?.status || 'offline'];
+                  const defaultHost = DEFAULT_SOURCE_HOSTS[sourceId];
+                  const savedHost = sourceConfigs[sourceId]?.mirrorHost || '';
+                  const draftHost = mirrorDrafts[sourceId] ?? '';
+                  const isEnabled = enabledDrafts[sourceId] !== false;
+                  const isSaving = savingSourceId === sourceId;
+                  const posterPct = report ? Math.round(report.posterCoverage * 100) : 0;
+
+                  return (
+                    <div key={sourceId} className="py-5 first:pt-1 last:pb-1 flex flex-col gap-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex flex-col gap-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="font-title text-base font-bold text-[#DDE3EC]">
+                              {SOURCE_META[sourceId].label}
+                            </span>
+                            <span
+                              dir="ltr"
+                              className="text-xs font-mono text-[#7BD0FF]"
+                            >
+                              {report?.activeHost || savedHost || defaultHost}
+                            </span>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full border text-[11px] font-label font-semibold ${statusMeta.badgeClass}`}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#BCC9CD] tabular-nums">
+                            <span>الأعمال: {toArabicDigits(report?.itemCount ?? 0)}</span>
+                            <span>·</span>
+                            <span>الأغلفة: {toArabicDigits(posterPct)}%</span>
+                            <span>·</span>
+                            <span>
+                              الأقسام: {toArabicDigits(report?.feedsOk ?? 0)}/{toArabicDigits(report?.feedsTotal ?? 0)}
+                            </span>
+                            {report?.lastCheckedAt ? (
+                              <>
+                                <span>·</span>
+                                <span>آخر فحص: {formatDateArabic(report.lastCheckedAt)}</span>
+                              </>
+                            ) : null}
+                            {report?.latencyMs ? (
+                              <>
+                                <span>·</span>
+                                <span dir="ltr">{report.latencyMs}ms</span>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEnabledDrafts((prev) => ({ ...prev, [sourceId]: !isEnabled }))
+                          }
+                          className={`tv-focus px-3.5 py-1.5 rounded-full text-xs font-label font-semibold border cursor-pointer shrink-0 ${
+                            isEnabled
+                              ? 'bg-[#06B6D4]/20 border-[#4CD7F6]/45 text-[#4CD7F6]'
+                              : 'bg-[#090F15]/80 border-[#3D494C]/50 text-[#BCC9CD]'
+                          }`}
+                        >
+                          {isEnabled ? 'مفعّل' : 'موقوف'}
+                        </button>
+                      </div>
+
+                      {report && report.changes.length > 0 && (
+                        <div className="rounded-2xl bg-[#090F15]/70 border border-amber-400/25 px-4 py-3 flex flex-col gap-1.5">
+                          {report.changes.map((msg, i) => (
+                            <div
+                              key={`${sourceId}-chg-${i}`}
+                              className="flex items-start gap-2 text-xs text-amber-100 leading-relaxed"
+                            >
+                              <AlertTriangle
+                                className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5"
+                                aria-hidden="true"
+                              />
+                              <span>{msg}</span>
+                            </div>
+                          ))}
+                          {report.detectedRedirectHost && (
+                            <div className="pt-1.5">
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() =>
+                                  void handleSaveSourceConfig(sourceId, report.detectedRedirectHost)
+                                }
+                                className="tv-focus inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-400/20 border border-amber-300/50 text-amber-100 text-xs font-label font-bold hover:bg-amber-400/30 disabled:opacity-60 cursor-pointer"
+                              >
+                                <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>اعتماد النطاق الجديد ({report.detectedRedirectHost})</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <label className="flex-1 min-w-[220px] flex items-center gap-2 rounded-2xl bg-[#090F15]/80 border border-[#3D494C]/55 px-3.5 py-2 focus-within:border-[#4CD7F6]">
+                          <Globe className="w-4 h-4 text-[#7BD0FF] shrink-0" aria-hidden="true" />
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={draftHost}
+                            onChange={(e) =>
+                              setMirrorDrafts((prev) => ({
+                                ...prev,
+                                [sourceId]: e.target.value,
+                              }))
+                            }
+                            placeholder={`النطاق الافتراضي: ${defaultHost}`}
+                            className="w-full bg-transparent text-xs sm:text-sm text-[#DDE3EC] placeholder:text-[#BCC9CD]/55 outline-none text-left"
+                          />
+                        </label>
+
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => void handleSaveSourceConfig(sourceId)}
+                          className="tv-focus inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#252B31]/90 border border-[#4CD7F6]/40 text-[#4CD7F6] hover:bg-[#06B6D4]/20 font-label text-xs sm:text-sm font-semibold disabled:opacity-60 cursor-pointer"
+                        >
+                          {isSaving ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>حفظ الإعداد</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* TAB 3: CONTENT & CHANNELS */}
           {activeTab === 'content' && (
             <section className="rounded-[28px] border border-[#4CD7F6]/30 bg-[#1A2027]/65 backdrop-blur-xl p-6 sm:p-8 flex flex-col gap-6">
               <div className="flex flex-wrap items-center justify-between gap-4">

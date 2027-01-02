@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { Film, Mountain, Radio, Tv, Waves } from 'lucide-react';
 import { resolveStaticAssetUrl } from '../utils/apiConfig';
 import type { PosterTheme } from '../types/media';
 
@@ -11,22 +10,6 @@ interface PosterArtworkProps {
   imgClassName?: string;
   fit?: 'cover' | 'contain';
   plainStage?: boolean;
-}
-
-function MotifIcon({ motif }: { motif: PosterTheme['motif'] }) {
-  const cls = 'w-12 h-12 opacity-25';
-  switch (motif) {
-    case 'mountain':
-      return <Mountain className={cls} aria-hidden="true" />;
-    case 'ocean':
-      return <Waves className={cls} aria-hidden="true" />;
-    case 'live':
-      return <Radio className={cls} aria-hidden="true" />;
-    case 'stadium':
-      return <Tv className={cls} aria-hidden="true" />;
-    default:
-      return <Film className={cls} aria-hidden="true" />;
-  }
 }
 
 export function PosterArtwork({
@@ -61,30 +44,19 @@ export function PosterArtwork({
       }
     >
       {!loaded && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center p-3">
-          <svg
-            viewBox="0 0 240 240"
-            className="absolute inset-0 w-full h-full opacity-20"
+        <div className="absolute inset-0 flex flex-col items-center justify-center p-4">
+          <div
+            className="absolute inset-0 opacity-45"
+            style={{
+              background: `radial-gradient(circle at 50% 42%, ${theme.accent}28 0%, transparent 62%)`,
+            }}
             aria-hidden="true"
-            preserveAspectRatio="xMidYMid slice"
-          >
-            <circle cx="190" cy="48" r="78" fill={theme.accent} fillOpacity="0.22" />
-            <path
-              d="M0 190 Q70 120 140 165 T240 140 L240 240 L0 240 Z"
-              fill={theme.accent}
-              fillOpacity="0.16"
-            />
-            <path
-              d="M0 212 Q95 162 170 202 T240 185 L240 240 L0 240 Z"
-              fill="#000000"
-              fillOpacity="0.35"
-            />
-          </svg>
-          <div className="relative w-12 h-12 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#070C12]/90 border border-[#4CD7F6]/45 shadow-xl flex items-center justify-center">
+          />
+          <div className="relative flex flex-col items-center justify-center gap-2">
             <img
               src={resolveStaticAssetUrl('/assets/aistudio/1000527841_9d80364f.png')}
               alt=""
-              className="w-full h-full object-contain p-1 opacity-80"
+              className="w-12 h-12 sm:w-16 sm:h-16 object-contain drop-shadow-[0_6px_18px_rgba(76,215,246,0.28)] opacity-85"
             />
           </div>
         </div>

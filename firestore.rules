@@ -266,6 +266,46 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSourceConfigId(id) {
+      return id in ['krmze', 'krmzi', 'lazora', 'larozaa'];
+    }
+
+    function isValidSourceMirrorHost(host) {
+      return host is string
+        && host.size() <= 253
+        && (
+          host == ''
+          || host.matches('^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,24}$')
+        );
+    }
+
+    function isValidSourceConfig(data) {
+      return data.keys().hasAll([
+          'sourceId',
+          'mirrorHost',
+          'enabled',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sourceId',
+          'mirrorHost',
+          'enabled',
+          'notes',
+          'updatedBy',
+          'updatedAt'
+        ])
+        && isValidSourceConfigId(data.sourceId)
+        && isValidSourceMirrorHost(data.mirrorHost)
+        && data.enabled is bool
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && data.updatedBy is string
+        && data.updatedBy == request.auth.uid
+        && data.updatedBy.size() >= 1
+        && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
     // Read-only admin roster managed outside client SDKs
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
@@ -348,6 +388,39 @@ service cloud.firestore {
       allow delete: if isVerifiedAccount()
         && isAdmin()
         && isValidReleaseDocId(announcementId);
+    }
+
+    // Dynamic remote mirror domains per source; verified admin-only writes
+    match /sourceConfigs/{sourceId} {
+      allow get: if isValidSourceConfigId(sourceId);
+      allow list: if resource.data.enabled == true || isAdmin();
+
+      allow create: if isVerifiedAccount()
+        && isAdmin()
+        && isValidSourceConfigId(sourceId)
+        && isValidSourceConfig(incoming())
+        && incoming().sourceId == sourceId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedAccount()
+        && isAdmin()
+        && isValidSourceConfigId(sourceId)
+        && isValidSourceConfig(incoming())
+        && incoming().sourceId == existing().sourceId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'mirrorHost',
+          'enabled',
+          'notes',
+          'updatedBy',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedAccount()
+        && isAdmin()
+        && isValidSourceConfigId(sourceId);
     }
 
     match /users/{userId} {

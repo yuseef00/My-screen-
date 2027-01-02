@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {
   isAllowedCatalogUrl,
   isAllowedSourceId,
+  isBlockedChallengeHtml,
+  isPrivateIpAddress,
   isPublicHttpUrl,
+  isValidStreamProbeResponse,
   issueLogoToken,
   issueStreamToken,
   verifySignedPayload,
@@ -25,12 +28,22 @@ test('stateless signed stream and logo tokens round-trip and reject tampering', 
   assert.equal(logoVerified?.u, 'https://upload.wikimedia.org/logo.png');
 });
 
-test('isPublicHttpUrl blocks localhost and private network addresses', () => {
+test('isPublicHttpUrl and isPrivateIpAddress block loopback, private, IPv6-mapped, CGNAT, and obfuscated URLs', () => {
   assert.equal(isPublicHttpUrl('http://localhost:3000/test'), null);
   assert.equal(isPublicHttpUrl('http://127.0.0.1/admin'), null);
+  assert.equal(isPublicHttpUrl('http://0.0.0.0/secret'), null);
   assert.equal(isPublicHttpUrl('http://169.254.169.254/latest/meta-data'), null);
   assert.equal(isPublicHttpUrl('http://192.168.1.5/stream.m3u8'), null);
   assert.equal(isPublicHttpUrl('http://10.0.0.1/stream.m3u8'), null);
+  assert.equal(isPublicHttpUrl('http://100.64.0.1/internal'), null);
+  assert.equal(isPublicHttpUrl('http://[::ffff:127.0.0.1]/admin'), null);
+  assert.equal(isPublicHttpUrl('http://2130706433/admin'), null);
+  assert.equal(isPublicHttpUrl('http://0x7f000001/admin'), null);
+  assert.equal(isPublicHttpUrl('https://user:pass@example.com/stream.m3u8'), null);
+  assert.equal(isPrivateIpAddress('::ffff:7f00:1'), true);
+  assert.equal(isPrivateIpAddress('fd00::1'), true);
+  assert.equal(isPrivateIpAddress('fe80::1'), true);
+  assert.equal(isPrivateIpAddress('8.8.8.8'), false);
   assert.ok(isPublicHttpUrl('https://iptv-org.github.io/api/channels.json'));
 });
 
@@ -44,4 +57,19 @@ test('isAllowedSourceId and isAllowedCatalogUrl enforce strict allowlist', () =>
   assert.ok(isAllowedCatalogUrl('https://krmzi.org/series-list/'));
   assert.ok(isAllowedCatalogUrl('https://lazora1.beauty/watch.php?vid=ad6617bd9'));
   assert.equal(isAllowedCatalogUrl('https://evil.example.com/series'), null);
+});
+
+test('isBlockedChallengeHtml detects Cloudflare/bot-challenge pages while accepting real catalog HTML', () => {
+  assert.equal(isBlockedChallengeHtml('<html><title>Just a moment...</title><div class="cf-browser-verification"></div></html>'), true);
+  assert.equal(isBlockedChallengeHtml('<html><body>tiny</body></html>'), true);
+  const realHtml = `<html><body>${'<div class="kz-card"><a href="/video.php?vid=1">مسلسل جديد</a></div>'.repeat(8)}</body></html>`;
+  assert.equal(isBlockedChallengeHtml(realHtml), false);
+});
+
+test('isValidStreamProbeResponse rejects HTML error pages and validates real HLS/MP4 signatures', () => {
+  assert.equal(isValidStreamProbeResponse('hls', 200, 'text/html; charset=utf-8', '<html>Deleted</html>'), false);
+  assert.equal(isValidStreamProbeResponse('hls', 200, 'application/vnd.apple.mpegurl', '#EXTM3U\n#EXT-X-VERSION:3'), true);
+  assert.equal(isValidStreamProbeResponse('hls', 200, 'application/octet-stream', '#EXTM3U\nsegment.ts'), true);
+  assert.equal(isValidStreamProbeResponse('mp4', 206, 'video/mp4', '\x00\x00\x00\x18ftyp'), true);
+  assert.equal(isValidStreamProbeResponse('mp4', 200, 'text/html', '<!doctype html><html>404</html>'), false);
 });

@@ -98,20 +98,19 @@ export function MediaCard({
           aria-hidden="true"
         />
 
-        {/* Hover play indicator */}
         <div
-          className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none"
+          className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 bg-black/25 pointer-events-none"
           aria-hidden="true"
         >
-          <span className="w-12 h-12 rounded-full accent-bg flex items-center justify-center shadow-xl">
-            <Play className="w-5 h-5 fill-current" />
+          <span className="w-12 h-12 rounded-full accent-bg flex items-center justify-center shadow-[0_12px_28px_rgba(0,0,0,0.45)] ring-4 ring-white/15">
+            <Play className="w-5 h-5 fill-current mr-0.5" />
           </span>
         </div>
 
         {/* Single clean corner badge */}
         {showNewBadge && (
           <span
-            className={`absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold shadow-sm ${
+            className={`absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold shadow-sm ${
               isFavoriteUpdated ? 'bg-rose-600 text-white' : 'accent-bg'
             }`}
           >
@@ -121,7 +120,7 @@ export function MediaCard({
 
         {/* Episode count badge */}
         {latestEp > 1 && (
-          <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-md bg-[#090F15]/80 border border-white/10 text-[11px] font-bold text-[#DDE3EC] tabular-nums">
+          <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-sm text-[11px] font-bold text-[#F1F5F9] tabular-nums">
             ح {toArabicDigits(latestEp)}
           </span>
         )}
