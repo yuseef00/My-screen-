@@ -8,9 +8,15 @@ import {
   computePersonalizedRecommendations,
   decodeKrmziPostServers,
   deduplicateCatalogSeries,
+  extractDailymotionVideoId,
   extractDirectStreamUrl,
   extractEpisodeNumberFromTitle,
+  extractGenericPlayableServers,
+  extractGenericSeriesOrMovieFromHtml,
+  hasExplicitEpisodeNumber,
   extractKrmzePlayerEmbeds,
+  extractRootSeriesName,
+  extractSeasonNumberFromTitle,
   extractSeriesTitleFromEpisode,
   extractSeriesUrlFromKrmzeVideoHtml,
   filterAndSortCatalog,
@@ -22,8 +28,14 @@ import {
   getQuickSearchResults,
   getRelatedItems,
   groupCatalogByCategoryLists,
+  groupEpisodesIntoSeasons,
+  makeSeriesLookupKey,
   mergeEpisodesAcrossSources,
+  mergeSeriesSeasons,
   normalizeArabicSearch,
+  parseBingSearchUrls,
+  parseDuckDuckGoLiteUrls,
+  parseDuckDuckGoSearchUrls,
   parseExternalHtmlCatalog,
   parseKrmzeSeriesEpisodes,
   parseKrmziSeriesEpisodes,
@@ -701,4 +713,196 @@ test('extractEpisodeNumberFromTitle handles Arabic-Indic digits and numeric HTML
   );
   assert.equal(servers.length, 1);
   assert.equal(servers[0].embedUrl, 'https://okhd.site/embed/123');
+});
+
+test('hasExplicitEpisodeNumber detects real episode labels and rejects unnumbered series hubs', () => {
+  assert.equal(hasExplicitEpisodeNumber('مسلسل الحمال الحلقة 3'), true);
+  assert.equal(hasExplicitEpisodeNumber('مسلسل الحمال الحلقة الثالثة عشر'), false);
+  assert.equal(hasExplicitEpisodeNumber('مسلسل الحمال مترجم'), false);
+  assert.equal(hasExplicitEpisodeNumber('مسلسل بيت بابا 2'), true);
+  assert.equal(hasExplicitEpisodeNumber('Drama Episode 14'), true);
+});
+
+test('parseLarozaaSeriesEpisodes skips unnumbered series-hub and promo links when real episodes exist', () => {
+  const html = `
+    <a href="https://lazora1.forum/watch.php?vid=hub" title="مسلسل الحمال مترجم"></a>
+    <a href="https://lazora1.forum/watch.php?vid=promo" title="برومو مسلسل الحمال الحلقة 4 اعلان"></a>
+    <a href="https://lazora1.forum/watch.php?vid=ep1" title="مسلسل الحمال الحلقة 1"></a>
+    <a href="https://lazora1.forum/watch.php?vid=ep2" title="مسلسل الحمال الحلقة 2"></a>
+    <a href="https://lazora1.forum/watch.php?vid=ep3" title="مسلسل الحمال الحلقة 3"></a>
+  `;
+  const res = parseLarozaaSeriesEpisodes(
+    html,
+    'https://lazora1.forum/watch.php?vid=ep3',
+    'مسلسل الحمال الحلقة 3',
+    'https://lazora1.forum/watch.php?vid=ep3'
+  );
+  assert.deepEqual(res.episodes.map((e) => e.number), [1, 2, 3]);
+  assert.equal(res.episodes.some((e) => e.externalUrl?.includes('vid=hub')), false);
+  assert.equal(res.episodes.some((e) => e.externalUrl?.includes('vid=promo')), false);
+});
+
+test('mergeEpisodesAcrossSources drops unnumbered bogus entries when explicit numbered episodes exist', () => {
+  const merged = mergeEpisodesAcrossSources([
+    {
+      source: 'krmze',
+      episodes: [
+        { id: 'kz-1', number: 1, title: 'مسلسل الحمال الحلقة 1', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://krmze.org/ep1', subtitles: [] },
+        { id: 'kz-2', number: 2, title: 'مسلسل الحمال الحلقة 2', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://krmze.org/ep2', subtitles: [] },
+      ],
+    },
+    {
+      source: 'lazora',
+      episodes: [
+        { id: 'lz-hub', number: 4, title: 'مسلسل الحمال مترجم', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://lazora1.forum/watch.php?vid=hub', subtitles: [] },
+        { id: 'lz-zero', number: 0, title: 'مسلسل الحمال الحلقة 0', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://lazora1.forum/watch.php?vid=zero', subtitles: [] },
+        { id: 'lz-3', number: 3, title: 'مسلسل الحمال الحلقة 3', description: '', durationSec: 2500, durationLabel: '42', externalUrl: 'https://lazora1.forum/watch.php?vid=ep3', subtitles: [] },
+      ],
+    },
+  ]);
+  assert.deepEqual(merged.map((e) => e.number), [1, 2, 3]);
+  assert.equal(merged.some((e) => e.id === 'lz-hub'), false);
+  assert.equal(merged.some((e) => e.id === 'lz-zero'), false);
+});
+
+test('extractSeasonNumberFromTitle and extractRootSeriesName handle Arabic multi-season series accurately', () => {
+  assert.equal(extractSeasonNumberFromTitle('مسلسل الهيبة الجزء الاول الحلقة 13 الثالثة عشر'), 1);
+  assert.equal(extractSeasonNumberFromTitle('مسلسل الهيبة 2 - العودة الحلقة 14 الرابعة عشر'), 2);
+  assert.equal(extractSeasonNumberFromTitle('مسلسل الهيبة 3 - الحصاد الحلقة 17'), 3);
+  assert.equal(extractSeasonNumberFromTitle('مسلسل الهيبة 4 - الرد الحلقة 18'), 4);
+  assert.equal(extractSeasonNumberFromTitle('مسلسل الهيبة الموسم الخامس الحلقة 1'), 5);
+  assert.equal(extractSeasonNumberFromTitle('مسلسل بيت بابا 2 الحلقة 1'), 2);
+  assert.equal(extractSeasonNumberFromTitle('مسلسل الأعراف الحلقة 96 مترجمة'), 1);
+
+  assert.equal(makeSeriesLookupKey('مسلسل الهيبة الجزء الاول الحلقة 13'), 'الهيبه');
+  assert.equal(makeSeriesLookupKey('مسلسل الهيبة 2 - العودة الحلقة 14'), 'الهيبه');
+  assert.equal(makeSeriesLookupKey('الهيبة 4 - الرد'), 'الهيبه');
+  assert.equal(extractRootSeriesName('مسلسل الهيبة 3 - الحصاد الحلقة 17'), 'مسلسل الهيبة');
+});
+
+test('groupEpisodesIntoSeasons and mergeSeriesSeasons preserve all seasons and count added episodes', () => {
+  const seasons = groupEpisodesIntoSeasons([
+    {
+      seasonNumber: 2,
+      source: 'larozaa',
+      episode: { id: 'a', number: 2, title: 'مسلسل الهيبة 2 الحلقة 2', description: '', durationSec: 2500, durationLabel: '٤٢ د', externalUrl: 'https://laroza-tv.lol/v2', subtitles: [] },
+    },
+    {
+      seasonNumber: 1,
+      source: 'larozaa',
+      episode: { id: 'b', number: 1, title: 'مسلسل الهيبة الجزء الاول الحلقة 1', description: '', durationSec: 2500, durationLabel: '٤٢ د', externalUrl: 'https://laroza-tv.lol/v1', subtitles: [] },
+    },
+    {
+      seasonNumber: 2,
+      source: 'lazora',
+      episode: { id: 'c', number: 1, title: 'مسلسل الهيبة 2 الحلقة 1', description: '', durationSec: 2500, durationLabel: '٤٢ د', externalUrl: 'https://lazora1.forum/v1', subtitles: [] },
+    },
+    {
+      seasonNumber: 2,
+      source: 'lazora',
+      episode: { id: 'hub', number: 99, title: 'مسلسل الهيبة مترجم', description: '', durationSec: 2500, durationLabel: '٤٢ د', externalUrl: 'https://lazora1.forum/hub', subtitles: [] },
+    },
+  ]);
+
+  assert.equal(seasons.length, 2);
+  assert.deepEqual(seasons.map((s) => s.number), [1, 2]);
+  assert.deepEqual(seasons[1].episodes.map((e) => e.number), [1, 2]);
+
+  const merged = mergeSeriesSeasons(seasons, [
+    {
+      number: 2,
+      label: 'الموسم الثاني',
+      episodes: [
+        { id: 'd', number: 2, title: 'مسلسل الهيبة 2 الحلقة 2', description: '', durationSec: 2500, durationLabel: '٤٢ د', externalUrl: 'https://laroza-tv.lol/v2', subtitles: [] },
+        { id: 'e', number: 3, title: 'مسلسل الهيبة 2 الحلقة 3', description: '', durationSec: 2500, durationLabel: '٤٢ د', externalUrl: 'https://laroza-tv.lol/v3', subtitles: [] },
+      ],
+    },
+    {
+      number: 3,
+      label: 'الموسم الثالث',
+      episodes: [
+        { id: 'f', number: 1, title: 'مسلسل الهيبة 3 الحلقة 1', description: '', durationSec: 2500, durationLabel: '٤٢ د', externalUrl: 'https://laroza-tv.lol/v31', subtitles: [] },
+      ],
+    },
+  ]);
+
+  assert.equal(merged.addedCount, 2);
+  assert.deepEqual(merged.seasons.map((s) => s.number), [1, 2, 3]);
+  assert.deepEqual(merged.seasons[1].episodes.map((e) => e.number), [1, 2, 3]);
+});
+
+test('parseDuckDuckGoSearchUrls extracts external streaming candidates while filtering wikis and social links', () => {
+  const html = `
+    <a class="result__a" href="https://ar.wikipedia.org/wiki/Wadi">ويكيبيديا</a>
+    <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D123">يوتيوب</a>
+    <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdrama-ext.example%2Fseries%2Fwadi">مسلسل وادي الذئاب</a>
+    <a class="result__a" href="https://other-stream.example/watch/12">موقع اخر</a>
+  `;
+  const urls = parseDuckDuckGoSearchUrls(html);
+  assert.equal(urls.length, 2);
+  assert.equal(urls[0].url, 'https://drama-ext.example/series/wadi');
+  assert.equal(urls[1].url, 'https://other-stream.example/watch/12');
+});
+
+test('extractGenericPlayableServers and extractGenericSeriesOrMovieFromHtml extract episodes, seasons, and clean streams', () => {
+  const seriesHtml = `
+    <html>
+      <head>
+        <meta property="og:image" content="https://drama-ext.example/poster.jpg" />
+        <meta name="description" content="قصة مشوقة من موقع خارجي" />
+      </head>
+      <body>
+        <h1>مسلسل وادي الذئاب الجزء الأول</h1>
+        <a href="https://drama-ext.example/episode/1">الحلقة 1</a>
+        <a href="https://drama-ext.example/episode/2">الحلقة 2</a>
+        <a href="https://drama-ext.example/season-2">الموسم الثاني</a>
+      </body>
+    </html>
+  `;
+  const parsed = extractGenericSeriesOrMovieFromHtml(seriesHtml, 'https://drama-ext.example/series/wadi');
+  assert.equal(parsed.category, 'series');
+  assert.equal(parsed.episodes.length, 2);
+  assert.equal(parsed.episodes[0].seasonNumber, 1);
+  assert.deepEqual(parsed.episodes.map((e) => e.episode.number), [1, 2]);
+  assert.deepEqual(parsed.seasonLinks, ['https://drama-ext.example/season-2']);
+
+  const playerHtml = `
+    <iframe src="https://googletagmanager.com/ns.html?id=1"></iframe>
+    <button data-embed="https://cdn-player.example/embed/abc">سيرفر احتياطي</button>
+    <iframe src="https://streamhost.example/e/xyz123"></iframe>
+    <script>var file = "https://cdn-hls.example/master.m3u8";</script>
+  `;
+  const servers = extractGenericPlayableServers(playerHtml, 'https://drama-ext.example/episode/1');
+  assert.equal(servers.length, 3);
+  assert.equal(servers[0].type, 'hls');
+  assert.equal(servers[0].embedUrl, 'https://cdn-hls.example/master.m3u8');
+  assert.equal(servers.some((s) => s.embedUrl.includes('googletagmanager')), false);
+});
+
+test('parseBingSearchUrls, parseDuckDuckGoLiteUrls, and extractDailymotionVideoId decode redirects and filter spam', () => {
+  const b64Target = 'a1' + Buffer.from('https://stream-arab.example/bab-alhara', 'utf8').toString('base64url');
+  const b64Adult = 'a1' + Buffer.from('https://porn-spam.example/x', 'utf8').toString('base64url');
+  const b64JustWatch = 'a1' + Buffer.from('https://www.justwatch.com/eg/tv-show/bb-lhr', 'utf8').toString('base64url');
+
+  const bingHtml = `
+    <h2><a href="https://www.bing.com/ck/a?!&&u=${b64Adult}">spam</a></h2>
+    <h2><a href="https://www.bing.com/ck/a?!&&u=${b64JustWatch}">justwatch</a></h2>
+    <h2><a href="https://www.bing.com/ck/a?!&&u=${b64Target}">مسلسل باب الحارة</a></h2>
+  `;
+  const bingUrls = parseBingSearchUrls(bingHtml);
+  assert.equal(bingUrls.length, 1);
+  assert.equal(bingUrls[0].url, 'https://stream-arab.example/bab-alhara');
+
+  const liteHtml = `
+    <a class="result-link" href="//lite.duckduckgo.com/l/?uddg=https%3A%2F%2Fdrama-arab.example%2Fep1">باب الحارة</a>
+    <a class="result-link" href="https://www.gawby.com/ar/show/1">Gawby</a>
+  `;
+  const liteUrls = parseDuckDuckGoLiteUrls(liteHtml);
+  assert.equal(liteUrls.length, 1);
+  assert.equal(liteUrls[0].url, 'https://drama-arab.example/ep1');
+
+  assert.equal(extractDailymotionVideoId('https://www.dailymotion.com/video/x9q2m5a'), 'x9q2m5a');
+  assert.equal(extractDailymotionVideoId('https://www.dailymotion.com/embed/video/x9q2m5k?autoplay=1'), 'x9q2m5k');
+  assert.equal(extractDailymotionVideoId('https://dai.ly/x9q2m5g'), 'x9q2m5g');
+  assert.equal(extractDailymotionVideoId('https://example.com/video/x9q2m5a'), null);
 });

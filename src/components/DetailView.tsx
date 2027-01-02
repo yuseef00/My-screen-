@@ -100,6 +100,8 @@ export function DetailView({
     if (
       item.category !== 'series' ||
       !item.externalUrl ||
+      item.seasons.length > 1 ||
+      (item.id.startsWith('imp-') && loadedCount > 0) ||
       fetchedIdsRef.current.has(item.id) ||
       loadedCount >= expectedMinCount
     ) {
@@ -111,7 +113,7 @@ export function DetailView({
     setLoadingEpisodes(true);
     setEpisodeNotice(null);
 
-    void fetchSeriesEpisodes(item.externalUrl, item.alternateUrls).then((res) => {
+    void fetchSeriesEpisodes(item.externalUrl, item.alternateUrls, item.title).then((res) => {
       if (cancelled) return;
       setLoadingEpisodes(false);
       if (res.ok && res.episodes.length > 0) {
@@ -138,6 +140,7 @@ export function DetailView({
     };
   }, [
     item.id,
+    item.title,
     item.category,
     item.externalUrl,
     item.alternateUrls,

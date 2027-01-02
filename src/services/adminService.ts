@@ -24,6 +24,12 @@ import {
   type AppReleaseRecord,
   type ReleaseFormInput,
 } from '../utils/appUpdates';
+import {
+  formatSeasonLabelArabic,
+  makeSeriesLookupKey,
+  mergeSeriesSeasons,
+} from '../utils/catalogLogic';
+import type { Episode, MediaItem, Season, SourceId } from '../types/media';
 
 export interface SubscriberSummary {
   uid: string;
@@ -521,3 +527,504 @@ export async function fetchSourcesHealthSummary(
     return null;
   }
 }
+
+export type CustomSourceTemplateType = 'auto' | 'larozaa' | 'krmze' | 'krmzi';
+
+export interface CustomSourceDomainRecord {
+  id: string;
+  label: string;
+  host: string;
+  templateType: CustomSourceTemplateType;
+  enabled: boolean;
+  notes: string;
+  createdBy: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+const VALID_CUSTOM_TEMPLATES = new Set<CustomSourceTemplateType>(['auto', 'larozaa', 'krmze', 'krmzi']);
+
+function mapCustomSource(id: string, data: Record<string, unknown>): CustomSourceDomainRecord {
+  const rawTpl = data.templateType as CustomSourceTemplateType;
+  return {
+    id,
+    label: typeof data.label === 'string' ? data.label : id,
+    host: typeof data.host === 'string' ? data.host : '',
+    templateType: VALID_CUSTOM_TEMPLATES.has(rawTpl) ? rawTpl : 'auto',
+    enabled: data.enabled !== false,
+    notes: typeof data.notes === 'string' ? data.notes : '',
+    createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
+    createdAtMs: toMs(data.createdAt),
+    updatedAtMs: toMs(data.updatedAt),
+  };
+}
+
+export async function fetchCustomSources(): Promise<CustomSourceDomainRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'customSources'), limit(20)));
+    return snap.docs
+      .map((d) => mapCustomSource(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchEnabledCustomSources(): Promise<CustomSourceDomainRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'customSources'), where('enabled', '==', true), limit(20))
+    );
+    return snap.docs.map((d) => mapCustomSource(d.id, d.data() as Record<string, unknown>));
+  } catch {
+    return [];
+  }
+}
+
+export async function addCustomSourceDomain(
+  uid: string,
+  input: {
+    label: string;
+    host: string;
+    templateType: CustomSourceTemplateType;
+    notes?: string;
+  }
+): Promise<{ ok: true; source: CustomSourceDomainRecord } | { ok: false; error: string }> {
+  const label = input.label.trim().slice(0, 80);
+  if (label.length < 2) {
+    return { ok: false, error: 'يرجى إدخال اسم واضح للمصدر (حرفين على الأقل).' };
+  }
+  const normalizedHost = normalizeClientMirrorHost(input.host);
+  if (!normalizedHost) {
+    return { ok: false, error: 'صيغة النطاق غير صالحة. أدخل نطاقاً فقط مثل example.com بدون مسار.' };
+  }
+  const templateType: CustomSourceTemplateType = VALID_CUSTOM_TEMPLATES.has(input.templateType)
+    ? input.templateType
+    : 'auto';
+  const notes = (input.notes || '').trim().slice(0, 240);
+  const slug = normalizedHost.replace(/[^a-z0-9]/g, '-').slice(0, 32).replace(/^-+|-+$/g, '') || 'site';
+  const id = `cs-${slug}-${Date.now().toString(36).slice(-4)}`.slice(0, 48);
+
+  try {
+    await setDoc(doc(db, 'customSources', id), {
+      id,
+      label,
+      host: normalizedHost,
+      templateType,
+      enabled: true,
+      notes,
+      createdBy: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const now = Date.now();
+    return {
+      ok: true,
+      source: {
+        id,
+        label,
+        host: normalizedHost,
+        templateType,
+        enabled: true,
+        notes,
+        createdBy: uid,
+        createdAtMs: now,
+        updatedAtMs: now,
+      },
+    };
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) {
+      return { ok: false, error: 'تعذّر الحفظ. تحقق من الاتصال بالإنترنت.' };
+    }
+    handleFirestoreError(err, OperationType.CREATE, `customSources/${id}`);
+  }
+}
+
+export async function toggleCustomSourceDomain(id: string, enabled: boolean): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'customSources', id), {
+      enabled,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) return;
+    handleFirestoreError(err, OperationType.UPDATE, `customSources/${id}`);
+  }
+}
+
+export async function deleteCustomSourceDomain(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'customSources', id));
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) return;
+    handleFirestoreError(err, OperationType.DELETE, `customSources/${id}`);
+  }
+}
+
+export interface ImportedSeriesPayload {
+  title: string;
+  category: 'series' | 'movie';
+  genre: string;
+  year: number;
+  posterUrl?: string;
+  description?: string;
+  source: SourceId;
+  externalUrl?: string;
+  seasons: Season[];
+}
+
+export interface ImportedSeriesRecord extends MediaItem {
+  normalizedKey: string;
+  seasonsCount: number;
+  episodesCount: number;
+  updatedAtMs: number;
+}
+
+function stableSeriesHash(key: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let h2 = 5381;
+  for (let i = 0; i < key.length; i++) {
+    h2 = ((h2 << 5) + h2 + key.charCodeAt(i)) >>> 0;
+  }
+  return `imp-${(h >>> 0).toString(36)}-${h2.toString(36)}`.slice(0, 48);
+}
+
+function sanitizeEpisodeForFirestore(ep: Episode, seasonNum: number): Record<string, unknown> {
+  const obj: Record<string, unknown> = {
+    id: (ep.id || `s${seasonNum}-ep-${ep.number}`).slice(0, 80),
+    number: Math.max(1, Math.min(5000, Math.floor(ep.number))),
+    title: (ep.title || `الحلقة ${ep.number}`).slice(0, 160),
+    durationSec: Number.isFinite(ep.durationSec) ? Math.max(0, Math.min(86400, Math.round(ep.durationSec))) : 2520,
+    durationLabel: (ep.durationLabel || '٤٢ د').slice(0, 24),
+  };
+  if (typeof ep.externalUrl === 'string' && ep.externalUrl.length > 0 && ep.externalUrl.length <= 500) {
+    obj.externalUrl = ep.externalUrl;
+  }
+  if (typeof ep.thumbnail === 'string' && ep.thumbnail.length > 0 && ep.thumbnail.length <= 500) {
+    obj.thumbnail = ep.thumbnail;
+  }
+  return obj;
+}
+
+function mapFirestoreSeasonEpisodes(rawList: unknown, seasonNumber: number): Episode[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: Episode[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const num = Number(rec.number);
+    if (!Number.isFinite(num) || num <= 0) continue;
+    out.push({
+      id: typeof rec.id === 'string' ? rec.id : `s${seasonNumber}-ep-${num}`,
+      number: Math.floor(num),
+      title: typeof rec.title === 'string' ? rec.title : `الحلقة ${num}`,
+      description: `الحلقة ${num} متاحة للمشاهدة المباشرة.`,
+      durationSec: typeof rec.durationSec === 'number' ? rec.durationSec : 2520,
+      durationLabel: typeof rec.durationLabel === 'string' ? rec.durationLabel : '٤٢ د',
+      externalUrl: typeof rec.externalUrl === 'string' ? rec.externalUrl : undefined,
+      thumbnail: typeof rec.thumbnail === 'string' ? rec.thumbnail : undefined,
+      subtitles: [],
+    });
+  }
+  return out.sort((a, b) => a.number - b.number);
+}
+
+export async function fetchImportedSeriesCatalog(): Promise<ImportedSeriesRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'importedSeries'), limit(50)));
+    if (snap.empty) return [];
+
+    const records = await Promise.all(
+      snap.docs.map(async (d) => {
+        const data = d.data() as Record<string, unknown>;
+        const seasonsSnap = await getDocs(
+          query(collection(db, 'importedSeries', d.id, 'seasons'), limit(50))
+        ).catch(() => null);
+
+        const seasons: Season[] = [];
+        if (seasonsSnap) {
+          for (const sd of seasonsSnap.docs) {
+            const sData = sd.data() as Record<string, unknown>;
+            const sNum = Number(sData.seasonNumber) || 1;
+            const episodes = mapFirestoreSeasonEpisodes(sData.episodes, sNum);
+            if (episodes.length === 0) continue;
+            seasons.push({
+              number: sNum,
+              label: typeof sData.label === 'string' ? sData.label : formatSeasonLabelArabic(sNum),
+              episodes,
+            });
+          }
+          seasons.sort((a, b) => a.number - b.number);
+        }
+
+        const sourceRaw = data.source as SourceId;
+        const source: SourceId = VALID_SOURCE_IDS.has(sourceRaw) ? sourceRaw : 'larozaa';
+        const posterUrl = typeof data.posterUrl === 'string' && data.posterUrl ? data.posterUrl : undefined;
+        const totalEpisodes = seasons.reduce((acc, s) => acc + s.episodes.length, 0);
+        const latestEp =
+          typeof data.latestEpisodeNumber === 'number'
+            ? data.latestEpisodeNumber
+            : seasons.reduce(
+                (m, s) => Math.max(m, s.episodes.reduce((em, e) => Math.max(em, e.number), 0)),
+                0
+              );
+
+        return {
+          id: d.id,
+          normalizedKey: typeof data.normalizedKey === 'string' ? data.normalizedKey : makeSeriesLookupKey(String(data.title || d.id)),
+          title: typeof data.title === 'string' ? data.title : d.id,
+          category: data.category === 'movie' ? 'movie' : 'series',
+          genre: typeof data.genre === 'string' ? data.genre : 'دراما عربية',
+          year: typeof data.year === 'number' ? data.year : new Date().getFullYear(),
+          rating: 8.6,
+          viewsScore: 88,
+          quality: 'عالية الدقة',
+          durationLabel: '٤٢ د',
+          durationSec: 2520,
+          description: typeof data.description === 'string' ? data.description : 'مسلسل كامل الحلقات.',
+          posterUrl,
+          backdropUrl: posterUrl,
+          posterTheme: { from: '#0B1622', via: '#122638', to: '#070D14', accent: '#4CD7F6', motif: 'city' },
+          isTrending: true,
+          isFeatured: false,
+          source,
+          externalUrl: typeof data.externalUrl === 'string' ? data.externalUrl : seasons[0]?.episodes[0]?.externalUrl,
+          latestEpisodeNumber: latestEp,
+          seasonsCount: seasons.length || Number(data.seasonsCount) || 1,
+          episodesCount: totalEpisodes || Number(data.episodesCount) || 0,
+          seasons,
+          cast: [],
+          updatedAtMs: toMs(data.updatedAt),
+        } satisfies ImportedSeriesRecord;
+      })
+    );
+
+    return records
+      .filter((r) => r.seasons.length > 0)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveOrMergeImportedSeries(
+  uid: string,
+  payload: ImportedSeriesPayload
+): Promise<
+  | {
+      ok: true;
+      mode: 'created' | 'merged';
+      id: string;
+      addedCount: number;
+      totalSeasons: number;
+      totalEpisodes: number;
+      record: ImportedSeriesRecord;
+    }
+  | { ok: false; error: string }
+> {
+  const title = payload.title.trim().slice(0, 160);
+  const normalizedKey = makeSeriesLookupKey(title).slice(0, 160);
+  if (!title || !normalizedKey) {
+    return { ok: false, error: 'اسم المسلسل غير صالح.' };
+  }
+  const incomingSeasons = payload.seasons
+    .filter((s) => s.number >= 1 && s.number <= 50 && s.episodes.length > 0)
+    .map((s) => ({
+      number: s.number,
+      label: (s.label || formatSeasonLabelArabic(s.number)).slice(0, 60),
+      episodes: s.episodes.slice(0, 500),
+    }));
+  if (incomingSeasons.length === 0) {
+    return { ok: false, error: 'لا توجد حلقات صالحة لحفظها.' };
+  }
+
+  const seriesId = stableSeriesHash(normalizedKey);
+  const seriesRef = doc(db, 'importedSeries', seriesId);
+
+  try {
+    const existingSnap = await getDoc(seriesRef);
+    let existingSeasons: Season[] = [];
+    let isUpdate = false;
+    let existingData: Record<string, unknown> | null = null;
+
+    if (existingSnap.exists()) {
+      isUpdate = true;
+      existingData = existingSnap.data() as Record<string, unknown>;
+      const seasonsSnap = await getDocs(
+        query(collection(db, 'importedSeries', seriesId, 'seasons'), limit(50))
+      );
+      for (const sd of seasonsSnap.docs) {
+        const sData = sd.data() as Record<string, unknown>;
+        const sNum = Number(sData.seasonNumber) || 1;
+        existingSeasons.push({
+          number: sNum,
+          label: typeof sData.label === 'string' ? sData.label : formatSeasonLabelArabic(sNum),
+          episodes: mapFirestoreSeasonEpisodes(sData.episodes, sNum),
+        });
+      }
+    }
+
+    const merged = isUpdate
+      ? mergeSeriesSeasons(existingSeasons, incomingSeasons)
+      : {
+          seasons: incomingSeasons,
+          addedCount: incomingSeasons.reduce((acc, s) => acc + s.episodes.length, 0),
+          updatedSeasons: incomingSeasons.length,
+        };
+
+    const totalEpisodes = merged.seasons.reduce((acc, s) => acc + s.episodes.length, 0);
+    const totalSeasons = merged.seasons.length;
+    const latestEp = merged.seasons.reduce(
+      (m, s) => Math.max(m, s.episodes.reduce((em, e) => Math.max(em, e.number), 0)),
+      0
+    );
+    const safePoster =
+      payload.posterUrl && payload.posterUrl.length <= 600
+        ? payload.posterUrl
+        : typeof existingData?.posterUrl === 'string'
+          ? existingData.posterUrl
+          : undefined;
+    const safeExternal =
+      payload.externalUrl && payload.externalUrl.length <= 600
+        ? payload.externalUrl
+        : typeof existingData?.externalUrl === 'string'
+          ? existingData.externalUrl
+          : undefined;
+    const safeGenre = (payload.genre || (existingData?.genre as string) || 'دراما عربية').slice(0, 60);
+    const safeYear = Math.max(1950, Math.min(2035, Math.floor(payload.year || new Date().getFullYear())));
+    const safeDesc = (
+      payload.description ||
+      `عمل درامي كامل يضم ${totalSeasons} مواسم و${totalEpisodes} حلقة.`
+    ).slice(0, 800);
+    const safeSource: SourceId = VALID_SOURCE_IDS.has(payload.source) ? payload.source : 'larozaa';
+
+    const batch = writeBatch(db);
+    const parentDoc: Record<string, unknown> = {
+      id: seriesId,
+      title,
+      normalizedKey,
+      category: payload.category === 'movie' ? 'movie' : 'series',
+      genre: safeGenre,
+      year: safeYear,
+      source: safeSource,
+      seasonsCount: Math.max(1, Math.min(50, totalSeasons)),
+      episodesCount: Math.max(0, Math.min(2500, totalEpisodes)),
+      latestEpisodeNumber: Math.max(0, Math.min(5000, latestEp)),
+      description: safeDesc,
+      updatedAt: serverTimestamp(),
+    };
+    if (safePoster) parentDoc.posterUrl = safePoster;
+    if (safeExternal) parentDoc.externalUrl = safeExternal;
+
+    if (isUpdate) {
+      batch.update(seriesRef, {
+        title,
+        genre: safeGenre,
+        year: safeYear,
+        ...(safePoster ? { posterUrl: safePoster } : {}),
+        description: safeDesc,
+        source: safeSource,
+        ...(safeExternal ? { externalUrl: safeExternal } : {}),
+        seasonsCount: Math.max(1, Math.min(50, totalSeasons)),
+        episodesCount: Math.max(0, Math.min(2500, totalEpisodes)),
+        latestEpisodeNumber: Math.max(0, Math.min(5000, latestEp)),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      parentDoc.createdBy = uid;
+      parentDoc.createdAt = serverTimestamp();
+      batch.set(seriesRef, parentDoc);
+    }
+
+    const existingSeasonKeys = new Set(existingSeasons.map((s) => `s${s.number}`));
+    for (const s of merged.seasons) {
+      const seasonKey = `s${s.number}`;
+      const sRef = doc(db, 'importedSeries', seriesId, 'seasons', seasonKey);
+      const boundedEpisodes = s.episodes.slice(0, 500).map((ep) => sanitizeEpisodeForFirestore(ep, s.number));
+      if (existingSeasonKeys.has(seasonKey)) {
+        batch.update(sRef, {
+          label: s.label.slice(0, 60),
+          episodesCount: boundedEpisodes.length,
+          episodes: boundedEpisodes,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(sRef, {
+          seriesId,
+          seasonNumber: s.number,
+          label: s.label.slice(0, 60),
+          episodesCount: boundedEpisodes.length,
+          episodes: boundedEpisodes,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
+
+    const record: ImportedSeriesRecord = {
+      id: seriesId,
+      normalizedKey,
+      title,
+      category: payload.category === 'movie' ? 'movie' : 'series',
+      genre: safeGenre,
+      year: safeYear,
+      rating: 8.6,
+      viewsScore: 88,
+      quality: 'عالية الدقة',
+      durationLabel: '٤٢ د',
+      durationSec: 2520,
+      description: safeDesc,
+      posterUrl: safePoster,
+      backdropUrl: safePoster,
+      posterTheme: { from: '#0B1622', via: '#122638', to: '#070D14', accent: '#4CD7F6', motif: 'city' },
+      isTrending: true,
+      isFeatured: false,
+      source: safeSource,
+      externalUrl: safeExternal || merged.seasons[0]?.episodes[0]?.externalUrl,
+      latestEpisodeNumber: latestEp,
+      seasonsCount: totalSeasons,
+      episodesCount: totalEpisodes,
+      seasons: merged.seasons,
+      cast: [],
+      updatedAtMs: Date.now(),
+    };
+
+    return {
+      ok: true,
+      mode: isUpdate ? 'merged' : 'created',
+      id: seriesId,
+      addedCount: merged.addedCount,
+      totalSeasons,
+      totalEpisodes,
+      record,
+    };
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) {
+      return { ok: false, error: 'تعذّر الحفظ. تحقق من الاتصال بالإنترنت.' };
+    }
+    handleFirestoreError(err, OperationType.WRITE, `importedSeries/${seriesId}`);
+  }
+}
+
+export async function deleteImportedSeries(seriesId: string): Promise<void> {
+  try {
+    const seasonsSnap = await getDocs(
+      query(collection(db, 'importedSeries', seriesId, 'seasons'), limit(50))
+    );
+    const batch = writeBatch(db);
+    for (const sd of seasonsSnap.docs) {
+      batch.delete(sd.ref);
+    }
+    batch.delete(doc(db, 'importedSeries', seriesId));
+    await batch.commit();
+  } catch (err) {
+    if (isOfflineFirestoreError(err)) return;
+    handleFirestoreError(err, OperationType.DELETE, `importedSeries/${seriesId}`);
+  }
+}
+

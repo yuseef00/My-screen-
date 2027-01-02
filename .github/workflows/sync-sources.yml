@@ -34,10 +34,13 @@ jobs:
       - name: Run live source health & drift check
         run: npx tsx scripts/check-sources.mjs --out=sources-health.json
 
-      - name: Upload source health report artifact
+      - name: Upload source health & auto-config artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sources-health-report
-          path: sources-health.json
+          path: |
+            sources-health.json
+            sources-auto-config.json
           retention-days: 14
+          if-no-files-found: ignore

@@ -113,6 +113,8 @@ export function VideoPlayerModal({
   const [servers, setServers] = useState<PlaybackServer[]>([]);
   const [activeServerIdx, setActiveServerIdx] = useState<number>(0);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [retryingSameServer, setRetryingSameServer] = useState(false);
+  const [autoSwitchServer, setAutoSwitchServer] = useState(true);
 
   const anyMenuOpen = speedMenuOpen || qualityMenuOpen || tuneMenuOpen;
 
@@ -250,23 +252,59 @@ export function VideoPlayerModal({
     return () => window.clearTimeout(timer);
   }, [target.episode.id, loadingServers]);
 
-  // Intelligent auto-server failover based on network buffering stall duration (> 4.5s)
+  const failedServerIdsRef = useRef<Set<string>>(new Set());
+  const serverRetryCountRef = useRef<Map<string, number>>(new Map());
+
+  const selectNextWorkingServer = useCallback(
+    (failedIdx?: number): boolean => {
+      const currentIdx = typeof failedIdx === 'number' ? failedIdx : activeServerIdx;
+      const failedSrv = servers[currentIdx];
+      if (failedSrv) {
+        failedServerIdsRef.current.add(failedSrv.id);
+      }
+      setRetryingSameServer(false);
+      for (let i = 0; i < servers.length; i += 1) {
+        const idx = (currentIdx + 1 + i) % servers.length;
+        const candidate = servers[idx];
+        if (candidate && !failedServerIdsRef.current.has(candidate.id)) {
+          setActiveServerIdx(idx);
+          setVideoBuffering(false);
+          return true;
+        }
+      }
+      setVideoBuffering(false);
+      return false;
+    },
+    [activeServerIdx, servers]
+  );
+
+  // Patient auto-server failover: give current server generous buffering grace period (12s normal / 18s slow)
   useEffect(() => {
-    if (!videoBuffering || !isPlaying || isIframeFallback || activeServerIdx + 1 >= servers.length) {
+    if (!autoSwitchServer || !videoBuffering || !isPlaying || isIframeFallback || servers.length <= 1) {
       return;
     }
+    const conn = (navigator as Navigator & { connection?: { effectiveType?: string; downlink?: number } }).connection;
+    const isSlowNet =
+      conn?.effectiveType === 'slow-2g' ||
+      conn?.effectiveType === '2g' ||
+      conn?.effectiveType === '3g' ||
+      (typeof conn?.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5);
+    const stallTimeoutMs = isSlowNet ? 18000 : 12000;
+
     const failoverTimer = window.setTimeout(() => {
-      if (videoBuffering && activeServerIdx + 1 < servers.length) {
-        setActiveServerIdx((idx) => idx + 1);
-        setVideoBuffering(false);
+      if (videoBuffering && autoSwitchServer) {
+        selectNextWorkingServer(activeServerIdx);
       }
-    }, 4500);
+    }, stallTimeoutMs);
     return () => window.clearTimeout(failoverTimer);
-  }, [videoBuffering, isPlaying, isIframeFallback, activeServerIdx, servers.length]);
+  }, [autoSwitchServer, videoBuffering, isPlaying, isIframeFallback, activeServerIdx, servers.length, selectNextWorkingServer]);
 
   // Resolve playback streams for the active episode or live channel
   useEffect(() => {
     didSeekInitialRef.current = null;
+    failedServerIdsRef.current.clear();
+    serverRetryCountRef.current.clear();
+    setRetryingSameServer(false);
     setResumeBannerSec(null);
     setBufferedPercent(0);
     setQualityOptions([]);
@@ -322,14 +360,19 @@ export function VideoPlayerModal({
       hlsRef.current = null;
     }
     setVideoBuffering(true);
+    setRetryingSameServer(false);
     setQualityOptions([]);
     setActiveQualityIdx(-1);
 
     const tryNextServer = () => {
-      if (activeServerIdx + 1 < servers.length) {
-        setActiveServerIdx((idx) => idx + 1);
-      } else {
+      if (!autoSwitchServer) {
         setVideoBuffering(false);
+        setRetryingSameServer(false);
+        setServerError('انقطع البث على هذا السيرفر. يمكنك اختيار سيرفر آخر من القائمة.');
+        return;
+      }
+      const switched = selectNextWorkingServer(activeServerIdx);
+      if (!switched) {
         setServerError('تعذّر تشغيل الفيديو على هذا السيرفر، جرّب سيرفراً آخر.');
       }
     };
@@ -348,6 +391,8 @@ export function VideoPlayerModal({
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
           setVideoBuffering(false);
+          setRetryingSameServer(false);
+          serverRetryCountRef.current.set(activeServer.id, 0);
           const uniqueHeights = new Map<number, number>();
           (data.levels || []).forEach((lvl, idx) => {
             if (lvl.height && !uniqueHeights.has(lvl.height)) {
@@ -387,11 +432,29 @@ export function VideoPlayerModal({
         });
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (data.fatal) {
-            hls.destroy();
-            hlsRef.current = null;
-            tryNextServer();
+          if (!data.fatal) return;
+          const retries = serverRetryCountRef.current.get(activeServer.id) ?? 0;
+          if (retries < 1 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            serverRetryCountRef.current.set(activeServer.id, retries + 1);
+            setRetryingSameServer(true);
+            setVideoBuffering(true);
+            window.setTimeout(() => {
+              if (hlsRef.current === hls) {
+                hls.startLoad();
+              }
+            }, 900);
+            return;
           }
+          if (retries < 1 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            serverRetryCountRef.current.set(activeServer.id, retries + 1);
+            setRetryingSameServer(true);
+            setVideoBuffering(true);
+            hls.recoverMediaError();
+            return;
+          }
+          hls.destroy();
+          hlsRef.current = null;
+          tryNextServer();
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = activeServer.embedUrl;
@@ -803,8 +866,9 @@ export function VideoPlayerModal({
             }
           }}
           onError={() => {
-            if (activeServerIdx + 1 < servers.length) {
-              setActiveServerIdx((idx) => idx + 1);
+            const switched = selectNextWorkingServer(activeServerIdx);
+            if (!switched) {
+              setServerError('تعذّر تشغيل الفيديو على هذا السيرفر، جرّب سيرفراً آخر.');
             }
           }}
           className="absolute inset-0 w-full h-full object-contain bg-[#090F15] cursor-pointer"
@@ -948,27 +1012,67 @@ export function VideoPlayerModal({
               </button>
 
               {tuneMenuOpen && (
-                <div className="absolute left-0 top-13 min-w-[190px] rounded-2xl border border-[#4CD7F6]/35 bg-[#161C22]/95 backdrop-blur-xl p-2 flex flex-col gap-1.5 shadow-2xl z-30">
+                <div className="absolute left-0 top-13 min-w-[230px] rounded-2xl border border-[#4CD7F6]/35 bg-[#161C22]/95 backdrop-blur-xl p-2 flex flex-col gap-1.5 shadow-2xl z-30">
                   <span className="px-2.5 pt-1 text-[11px] font-label font-semibold text-[#BCC9CD]">
                     سيرفرات التشغيل
                   </span>
-                  {servers.slice(0, 6).map((srv, idx) => (
+                  {servers.slice(0, 8).map((srv, idx) => {
+                    const isActive = idx === activeServerIdx;
+                    const isFailed = failedServerIdsRef.current.has(srv.id);
+                    const isFast = typeof srv.latencyMs === 'number' && srv.latencyMs <= 700;
+                    const metaParts: string[] = [];
+                    if (srv.hasMultiQuality) metaParts.push('جودات متعددة');
+                    if (typeof srv.latencyMs === 'number') {
+                      metaParts.push(`${isFast ? 'سريع · ' : ''}${srv.latencyMs}ms`);
+                    }
+                    const metaText = isFailed ? 'غير مستجيب' : metaParts.join(' · ');
+                    return (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        onClick={() => {
+                          failedServerIdsRef.current.delete(srv.id);
+                          setServerError(null);
+                          setActiveServerIdx(idx);
+                          setTuneMenuOpen(false);
+                        }}
+                        className={`tv-focus px-3 py-2 rounded-xl text-xs font-label font-bold text-right cursor-pointer transition-colors flex items-center justify-between gap-3 ${
+                          isActive
+                            ? 'bg-[#06B6D4] text-[#00424F]'
+                            : isFailed
+                              ? 'text-[#BCC9CD]/60 hover:bg-white/10'
+                              : 'text-[#DDE3EC] hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="truncate">{srv.label.replace(/خادم/g, 'سيرفر')}</span>
+                        {metaText && (
+                          <span
+                            className={`text-[10px] font-semibold tabular-nums shrink-0 ${
+                              isActive ? 'text-[#003640]/85' : 'text-[#4CD7F6]'
+                            }`}
+                          >
+                            {metaText}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  <div className="mt-1 pt-1.5 border-t border-[#3D494C]/40 flex items-center justify-between gap-2 px-1.5">
+                    <span className="text-[11px] font-label text-[#BCC9CD]">
+                      تبديل تلقائي عند الانقطاع
+                    </span>
                     <button
-                      key={srv.id}
                       type="button"
-                      onClick={() => {
-                        setActiveServerIdx(idx);
-                        setTuneMenuOpen(false);
-                      }}
-                      className={`tv-focus px-3 py-2 rounded-xl text-xs font-label font-bold text-right cursor-pointer transition-colors ${
-                        idx === activeServerIdx
-                          ? 'bg-[#06B6D4] text-[#00424F]'
-                          : 'text-[#DDE3EC] hover:bg-white/10'
+                      onClick={() => setAutoSwitchServer((v) => !v)}
+                      className={`tv-focus px-2.5 py-0.5 rounded-full text-[10px] font-label font-bold border cursor-pointer ${
+                        autoSwitchServer
+                          ? 'bg-[#06B6D4]/20 border-[#4CD7F6]/50 text-[#4CD7F6]'
+                          : 'bg-[#090F15]/80 border-[#3D494C]/55 text-[#BCC9CD]'
                       }`}
                     >
-                      {srv.label.replace(/خادم/g, 'سيرفر')}
+                      {autoSwitchServer ? 'مفعّل' : 'يدوي'}
                     </button>
-                  ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -986,7 +1090,11 @@ export function VideoPlayerModal({
             <div className="flex flex-col items-center gap-3 px-6 py-4 rounded-2xl bg-[#1A2027]/80 backdrop-blur-xl border border-[#4CD7F6]/35 shadow-2xl pointer-events-none">
               <Loader2 className="w-10 h-10 text-[#4CD7F6] animate-spin" aria-hidden="true" />
               <p className="text-sm sm:text-base font-label font-bold text-[#DDE3EC]">
-                {loadingServers ? 'جارٍ تشغيل الفيديو...' : 'جارٍ التحميل...'}
+                {loadingServers
+                  ? 'جارٍ تشغيل الفيديو...'
+                  : retryingSameServer
+                    ? 'جارٍ تثبيت البث على نفس السيرفر...'
+                    : 'جارٍ التحميل...'}
               </p>
             </div>
           )}

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
-import type { SourceId } from '../src/types/media';
+import type { MediaItem, SourceId } from '../src/types/media';
 
 export type SourceHealthStatus = 'healthy' | 'degraded' | 'changed' | 'blocked' | 'offline';
 
@@ -44,12 +44,27 @@ export interface SourceDriftReport {
   usedFallbackParser: boolean;
   usedStaleCache: boolean;
   detectedRedirectHost?: string;
+  autoAdopted?: boolean;
+  adoptedMirrorHost?: string;
+  adoptedLayout?: string;
   lastCheckedAt: number;
   latencyMs: number;
   signatureHash?: string;
   previousSignatureHash?: string;
   changes: string[];
   fingerprint?: HtmlStructureFingerprint;
+}
+
+export interface IncompleteSeriesReport {
+  id: string;
+  title: string;
+  source: SourceId;
+  externalUrl: string;
+  loadedEpisodes: number;
+  expectedEpisodes: number;
+  repairedEpisodes?: number;
+  matchedSources?: SourceId[];
+  repaired?: boolean;
 }
 
 export interface SourceHealthSummary {
@@ -61,6 +76,8 @@ export interface SourceHealthSummary {
   blockedCount: number;
   offlineCount: number;
   hasAnyDrift: boolean;
+  autoAdoptedMirrors?: Partial<Record<SourceId, string>>;
+  incompleteSeries?: IncompleteSeriesReport[];
   reports: SourceDriftReport[];
 }
 
@@ -365,9 +382,48 @@ export function detectSourceDrift(params: DetectSourceDriftParams): SourceDriftR
   };
 }
 
+export function detectIncompleteSeries(
+  items: MediaItem[],
+  minEpisodesThreshold = 3
+): IncompleteSeriesReport[] {
+  const reports: IncompleteSeriesReport[] = [];
+  const seenUrls = new Set<string>();
+
+  for (const item of items) {
+    if (item.category !== 'series' || !item.externalUrl) continue;
+    if (seenUrls.has(item.externalUrl)) continue;
+
+    const loadedEpisodes = item.seasons.reduce((sum, s) => sum + (s.episodes?.length ?? 0), 0);
+    const expectedEpisodes = Math.max(minEpisodesThreshold, item.latestEpisodeNumber ?? 0);
+    const missingGap = (item.latestEpisodeNumber ?? 0) - loadedEpisodes;
+
+    if (loadedEpisodes < minEpisodesThreshold || missingGap >= 2) {
+      seenUrls.add(item.externalUrl);
+      reports.push({
+        id: item.id,
+        title: item.title,
+        source: item.source,
+        externalUrl: item.externalUrl,
+        loadedEpisodes,
+        expectedEpisodes,
+      });
+    }
+  }
+
+  return reports.sort((a, b) => {
+    const gapA = a.expectedEpisodes - a.loadedEpisodes;
+    const gapB = b.expectedEpisodes - b.loadedEpisodes;
+    return gapB - gapA || a.loadedEpisodes - b.loadedEpisodes;
+  });
+}
+
 export function buildSourceHealthSummary(
   reports: SourceDriftReport[],
-  checkedAt = Date.now()
+  checkedAt = Date.now(),
+  extras?: {
+    autoAdoptedMirrors?: Partial<Record<SourceId, string>>;
+    incompleteSeries?: IncompleteSeriesReport[];
+  }
 ): SourceHealthSummary {
   let healthyCount = 0;
   let degradedCount = 0;
@@ -392,6 +448,12 @@ export function buildSourceHealthSummary(
     blockedCount,
     offlineCount,
     hasAnyDrift: changedCount > 0 || blockedCount > 0 || offlineCount > 0 || degradedCount > 0,
+    ...(extras?.autoAdoptedMirrors && Object.keys(extras.autoAdoptedMirrors).length > 0
+      ? { autoAdoptedMirrors: extras.autoAdoptedMirrors }
+      : {}),
+    ...(extras?.incompleteSeries && extras.incompleteSeries.length > 0
+      ? { incompleteSeries: extras.incompleteSeries }
+      : {}),
     reports,
   };
 }

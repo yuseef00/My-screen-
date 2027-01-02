@@ -365,6 +365,191 @@
         "updatedBy",
         "updatedAt"
       ]
+    },
+    "CustomSourceDomain": {
+      "title": "CustomSourceDomain",
+      "description": "Additional custom source domains added by verified admins for catalog scraping.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "host": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,24}$"
+        },
+        "templateType": {
+          "type": "string",
+          "enum": ["auto", "larozaa", "krmze", "krmzi"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "host",
+        "templateType",
+        "enabled",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ImportedSeries": {
+      "title": "ImportedSeries",
+      "description": "Full multi-season series imported or merged by verified admins from catalog search.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "normalizedKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": ["series", "movie"]
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "year": {
+          "type": "integer"
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "source": {
+          "type": "string",
+          "enum": ["krmze", "krmzi", "lazora", "larozaa"]
+        },
+        "externalUrl": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "seasonsCount": {
+          "type": "integer"
+        },
+        "episodesCount": {
+          "type": "integer"
+        },
+        "latestEpisodeNumber": {
+          "type": "integer"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "normalizedKey",
+        "category",
+        "genre",
+        "year",
+        "source",
+        "seasonsCount",
+        "episodesCount",
+        "latestEpisodeNumber",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ImportedSeason": {
+      "title": "ImportedSeason",
+      "description": "Season episode list stored as a compact subcollection document under ImportedSeries.",
+      "type": "object",
+      "properties": {
+        "seriesId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seasonNumber": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "episodesCount": {
+          "type": "integer"
+        },
+        "episodes": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "seriesId",
+        "seasonNumber",
+        "label",
+        "episodesCount",
+        "episodes",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -395,6 +580,18 @@
     "/sourceConfigs/{sourceId}": {
       "schema": { "$ref": "#/entities/SourceMirrorConfig" },
       "description": "Publicly readable active mirror domain configurations per source; verified admin-only writes."
+    },
+    "/customSources/{sourceId}": {
+      "schema": { "$ref": "#/entities/CustomSourceDomain" },
+      "description": "Publicly readable enabled custom source domains added by verified admins; verified admin-only writes."
+    },
+    "/importedSeries/{seriesId}": {
+      "schema": { "$ref": "#/entities/ImportedSeries" },
+      "description": "Publicly readable multi-season series imported by verified admins; verified admin-only writes."
+    },
+    "/importedSeries/{seriesId}/seasons/{seasonKey}": {
+      "schema": { "$ref": "#/entities/ImportedSeason" },
+      "description": "Publicly readable season episode lists for imported series; verified admin-only writes."
     }
   }
 }

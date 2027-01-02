@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { flattenCssLayers, transformPackagedIndexHtml } from './tvCompat.mjs';
 import {
@@ -33,7 +34,12 @@ test('transformPackagedIndexHtml converts module scripts to classic defer script
   assert.equal(transformed.includes('crossorigin href="./assets/'), false);
   assert.equal(transformed.includes('<script defer src="./assets/index-abc.js"></script>'), true);
   assert.equal(transformed.includes('Object.hasOwn'), true);
+  assert.equal(transformed.includes('g.BigInt'), true);
+  assert.equal(transformed.includes('Object.fromEntries'), true);
+  assert.equal(transformed.includes('IntersectionObserver'), true);
   assert.equal(transformed.includes('showBootFallback'), true);
+  assert.equal(transformed.includes('shashty-retry-btn'), true);
+  assert.equal(transformed.includes('6500'), true);
 });
 
 test('patchAndroidManifestXml configures Android 9+ TV security config, Apache legacy lib, Leanback, banner, and optional features', () => {
@@ -60,8 +66,11 @@ test('patchAndroidManifestXml configures Android 9+ TV security config, Apache l
   const patched = patchAndroidManifestXml(sampleManifest);
   assert.equal(patched.includes('<uses-feature android:name="android.hardware.touchscreen" android:required="false" />'), true);
   assert.equal(patched.includes('<uses-feature android:name="android.software.leanback" android:required="false" />'), true);
+  assert.equal(patched.includes('<uses-feature android:name="android.hardware.ethernet" android:required="false" />'), true);
   assert.equal(patched.includes('<uses-feature android:name="android.hardware.camera" android:required="false" />'), true);
   assert.equal(patched.includes('<uses-feature android:name="android.hardware.location.gps" android:required="false" />'), true);
+  assert.equal(patched.includes('<supports-screens'), true);
+  assert.equal(patched.includes('android:supportsRtl="true"'), true);
   assert.equal(patched.includes('android:required="true"'), false);
   assert.equal(patched.includes('android:banner="@drawable/tv_banner"'), true);
   assert.equal(patched.includes('android:usesCleartextTraffic="true"'), true);
@@ -71,14 +80,14 @@ test('patchAndroidManifestXml configures Android 9+ TV security config, Apache l
   assert.equal(patched.includes('android:name="org.apache.http.legacy" android:required="false"'), true);
   assert.equal(patched.includes('android:launchMode="singleTask"'), true);
   assert.equal(patched.includes('android:hardwareAccelerated="true"'), true);
-  assert.equal(patched.includes('android:screenOrientation="sensorLandscape"'), true);
+  assert.equal(patched.includes('android:screenOrientation="landscape"'), true);
   assert.equal(patched.includes('<category android:name="android.intent.category.LEANBACK_LAUNCHER" />'), true);
   assert.equal(patched.includes('android.permission.WAKE_LOCK'), true);
   assert.equal(patched.includes('android.permission.ACCESS_NETWORK_STATE'), true);
   assert.equal(ANDROID_NETWORK_SECURITY_CONFIG_XML.includes('cleartextTrafficPermitted="true"'), true);
 });
 
-test('patchAndroidAppBuildGradle configures Universal ABIs, API 23 minSdk, and secret-driven persistent v1/v2/v3 signing', () => {
+test('patchAndroidAppBuildGradle configures Universal ABIs, API 23 minSdk, legacy JNI packaging, and secret-driven persistent v1/v2/v3 signing', () => {
   const sampleVariables = `ext {\n    minSdkVersion = 24\n    compileSdkVersion = 35\n    targetSdkVersion = 35\n}`;
   const patchedVars = patchAndroidVariablesGradle(sampleVariables);
   assert.equal(patchedVars.includes('minSdkVersion = 23'), true);
@@ -89,6 +98,7 @@ test('patchAndroidAppBuildGradle configures Universal ABIs, API 23 minSdk, and s
   assert.equal(patchedGradle.includes('"arm64-v8a"'), true);
   assert.equal(patchedGradle.includes('"x86"'), true);
   assert.equal(patchedGradle.includes('"x86_64"'), true);
+  assert.equal(patchedGradle.includes('useLegacyPackaging true'), true);
   assert.equal(patchedGradle.includes('enable false'), true);
   assert.equal(patchedGradle.includes('shashty123456'), false);
   assert.equal(patchedGradle.includes('ANDROID_KEYSTORE_PATH'), true);
@@ -98,7 +108,7 @@ test('patchAndroidAppBuildGradle configures Universal ABIs, API 23 minSdk, and s
   assert.equal(patchedGradle.includes('shashtyHasReleaseKey ? signingConfigs.release : signingConfigs.debug'), true);
 });
 
-test('patchMainActivityJava injects Android 9+ WebView settings, third-party cookies, cutout mode, and D-Pad Back handling', () => {
+test('patchMainActivityJava injects Android 9+ WebView settings without forced LAYER_TYPE_HARDWARE and wraps risky calls', () => {
   const sampleJava = `package com.shashty.tv;\nimport com.getcapacitor.BridgeActivity;\npublic class MainActivity extends BridgeActivity {}\n`;
   const patched = patchMainActivityJava(sampleJava);
   assert.equal(patched.includes('FLAG_KEEP_SCREEN_ON'), true);
@@ -109,4 +119,12 @@ test('patchMainActivityJava injects Android 9+ WebView settings, third-party coo
   assert.equal(patched.includes('LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES'), true);
   assert.equal(patched.includes('webView.requestFocus()'), true);
   assert.equal(patched.includes('handleOnBackPressed()'), true);
+  assert.equal(patched.includes('setLayerType(View.LAYER_TYPE_HARDWARE'), false);
+  assert.equal(patched.includes('catch (Throwable ignored)'), true);
+});
+
+test('prepare-android-tv.mjs has no hardcoded release keystore passwords or broken file references', () => {
+  const scriptSrc = fs.readFileSync(new URL('./prepare-android-tv.mjs', import.meta.url), 'utf8');
+  assert.equal(scriptSrc.includes('Shashty2027'), false);
+  assert.equal(scriptSrc.includes('release.keystore'), false);
 });

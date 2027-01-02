@@ -56,6 +56,10 @@ export interface PlaybackServer {
   label: string;
   embedUrl: string;
   type: 'hls' | 'mp4' | 'iframe' | 'video';
+  latencyMs?: number;
+  hasMultiQuality?: boolean;
+  priorityScore?: number;
+  verified?: boolean;
 }
 
 export interface SeriesEpisodesResponse {

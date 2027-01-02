@@ -6,17 +6,23 @@ import {
   ArrowRight,
   BadgeCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clapperboard,
   CloudCheck,
   CloudOff,
+  Download,
   Eye,
   Film,
   Globe,
+  Layers,
   Loader2,
   Megaphone,
+  Plus,
   Radio,
   RefreshCw,
   Save,
+  Search,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -27,24 +33,39 @@ import {
 } from 'lucide-react';
 import {
   activateAppRelease,
+  addCustomSourceDomain,
   createAnnouncement,
   deleteAnnouncement,
   deleteAppRelease,
+  deleteCustomSourceDomain,
+  deleteImportedSeries,
   fetchAnnouncements,
   fetchAppReleases,
+  fetchCustomSources,
+  fetchImportedSeriesCatalog,
   fetchSourceConfigs,
   fetchSourcesHealthSummary,
   fetchSubscribersSummary,
   publishAppRelease,
+  saveOrMergeImportedSeries,
   saveSourceMirrorConfig,
   toggleAnnouncementActive,
+  toggleCustomSourceDomain,
+  type CustomSourceDomainRecord,
+  type CustomSourceTemplateType,
+  type ImportedSeriesRecord,
   type SourceDriftReportClient,
   type SourceHealthStatusClient,
   type SourceHealthSummaryClient,
   type SourceMirrorConfigRecord,
   type SubscriberSummary,
 } from '../services/adminService';
-import { SOURCE_META } from '../services/catalogService';
+import {
+  probeCustomSourceHost,
+  searchFullSeriesFromSources,
+  SOURCE_META,
+  type FullScrapedSeriesClient,
+} from '../services/catalogService';
 import { resolveApiUrl, resolveStaticAssetUrl } from '../utils/apiConfig';
 import {
   APP_CURRENT_VERSION,
@@ -54,7 +75,7 @@ import {
   type AnnouncementRecord,
   type AppReleaseRecord,
 } from '../utils/appUpdates';
-import { toArabicDigits } from '../utils/catalogLogic';
+import { makeSeriesLookupKey, toArabicDigits } from '../utils/catalogLogic';
 import type { MediaItem, SectionId, SourceId } from '../types/media';
 
 type AdminTabId = 'updates' | 'sources' | 'content' | 'subscribers' | 'announcements';
@@ -65,6 +86,7 @@ interface AdminDashboardViewProps {
   catalog: MediaItem[];
   isSyncing: boolean;
   onSyncSources: () => void;
+  onSeriesImported?: (record: ImportedSeriesRecord) => void;
   onPreviewUpdate: (release: AppReleaseRecord) => void;
   onOpenSection: (section: Exclude<SectionId, 'home'>) => void;
   onExitToApp: () => void;
@@ -128,6 +150,7 @@ export function AdminDashboardView({
   catalog,
   isSyncing,
   onSyncSources,
+  onSeriesImported,
   onPreviewUpdate,
   onOpenSection,
   onExitToApp,
@@ -188,6 +211,28 @@ export function AdminDashboardView({
   const [savingSourceId, setSavingSourceId] = useState<SourceId | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
 
+  // Admin-added custom scraping domains
+  const [customSources, setCustomSources] = useState<CustomSourceDomainRecord[]>([]);
+  const [customLabelDraft, setCustomLabelDraft] = useState('');
+  const [customHostDraft, setCustomHostDraft] = useState('');
+  const [customTemplateDraft, setCustomTemplateDraft] = useState<CustomSourceTemplateType>('auto');
+  const [addingCustomSource, setAddingCustomSource] = useState(false);
+  const [testingCustomId, setTestingCustomId] = useState<string | null>(null);
+  const [customProbeStats, setCustomProbeStats] = useState<Record<string, { ok: boolean; count: number; message: string }>>({});
+  const [customSourceError, setCustomSourceError] = useState<string | null>(null);
+
+  // Full multi-season series search & import state
+  const [seriesSearchQuery, setSeriesSearchQuery] = useState('');
+  const [searchingSeries, setSearchingSeries] = useState(false);
+  const [seriesSearchError, setSeriesSearchError] = useState<string | null>(null);
+  const [seriesSearchResults, setSeriesSearchResults] = useState<FullScrapedSeriesClient[]>([]);
+  const [seriesSearchMessage, setSeriesSearchMessage] = useState<string | null>(null);
+  const [expandedResultKey, setExpandedResultKey] = useState<string | null>(null);
+  const [importingResultKey, setImportingResultKey] = useState<string | null>(null);
+  const [importedSeriesList, setImportedSeriesList] = useState<ImportedSeriesRecord[]>([]);
+  const [loadingImportedSeries, setLoadingImportedSeries] = useState(false);
+  const [refreshingImportedId, setRefreshingImportedId] = useState<string | null>(null);
+
   const activeRelease = useMemo(
     () => releases.find((r) => r.isActive) ?? null,
     [releases]
@@ -226,11 +271,13 @@ export function AdminDashboardView({
   }, []);
 
   const loadSourcesData = useCallback(async () => {
-    const [configs, health] = await Promise.all([
+    const [configs, customList, health] = await Promise.all([
       fetchSourceConfigs(),
+      fetchCustomSources(),
       fetchSourcesHealthSummary(resolveApiUrl('/api/sources/health'), false),
     ]);
     setSourceConfigs(configs);
+    setCustomSources(customList);
     setMirrorDrafts({
       krmze: configs.krmze?.mirrorHost || '',
       krmzi: configs.krmzi?.mirrorHost || '',
@@ -273,6 +320,16 @@ export function AdminDashboardView({
       setSubscribers([]);
     } finally {
       setLoadingSubscribers(false);
+    }
+
+    setLoadingImportedSeries(true);
+    try {
+      const imported = await fetchImportedSeriesCatalog();
+      setImportedSeriesList(imported);
+    } catch {
+      setImportedSeriesList([]);
+    } finally {
+      setLoadingImportedSeries(false);
     }
   }, [authUser, checkServerHealth, isAdmin, loadSourcesData, onActiveReleaseChanged, onAnnouncementsChanged]);
 
@@ -326,6 +383,226 @@ export function AdminDashboardView({
       setSourceError('تعذّر حفظ الإعدادات. تأكد من صلاحيات المدير واتصال الإنترنت.');
     } finally {
       setSavingSourceId(null);
+    }
+  };
+
+  const handleAddCustomSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUser) return;
+    setCustomSourceError(null);
+    setAddingCustomSource(true);
+    try {
+      const probe = await probeCustomSourceHost(customHostDraft, customTemplateDraft, true);
+      if (!probe.ok) {
+        setCustomSourceError(probe.message || 'تعذّر السحب من هذا النطاق. تأكد من الرابط وجرّب مجدداً.');
+        return;
+      }
+      const res = await addCustomSourceDomain(authUser.uid, {
+        label: customLabelDraft.trim() || probe.host,
+        host: probe.host,
+        templateType: probe.detectedTemplate,
+        notes: `تم التحقق وسحب ${toArabicDigits(probe.itemCount)} عمل`,
+      });
+      if (!res.ok) {
+        setCustomSourceError(res.error);
+        return;
+      }
+      setCustomSources((prev) => [res.source, ...prev]);
+      setCustomProbeStats((prev) => ({
+        ...prev,
+        [res.source.id]: { ok: true, count: probe.itemCount, message: probe.message },
+      }));
+      setCustomLabelDraft('');
+      setCustomHostDraft('');
+      setCustomTemplateDraft('auto');
+      onToast(`تمت إضافة ${res.source.label} (${toArabicDigits(probe.itemCount)} عمل)`);
+    } catch {
+      setCustomSourceError('تعذّر إضافة النطاق حالياً. تحقق من الصلاحيات والاتصال.');
+    } finally {
+      setAddingCustomSource(false);
+    }
+  };
+
+  const handleTestCustomSource = async (cs: CustomSourceDomainRecord) => {
+    setTestingCustomId(cs.id);
+    try {
+      const probe = await probeCustomSourceHost(cs.host, cs.templateType, true);
+      setCustomProbeStats((prev) => ({
+        ...prev,
+        [cs.id]: { ok: probe.ok, count: probe.itemCount, message: probe.message },
+      }));
+      onToast(
+        probe.ok
+          ? `${cs.label}: تم سحب ${toArabicDigits(probe.itemCount)} عمل`
+          : `${cs.label}: ${probe.message}`
+      );
+    } finally {
+      setTestingCustomId(null);
+    }
+  };
+
+  const handleToggleCustomSource = async (cs: CustomSourceDomainRecord) => {
+    const nextEnabled = !cs.enabled;
+    try {
+      await toggleCustomSourceDomain(cs.id, nextEnabled);
+      setCustomSources((prev) =>
+        prev.map((item) => (item.id === cs.id ? { ...item, enabled: nextEnabled } : item))
+      );
+    } catch {
+      onToast('تعذّر تحديث حالة النطاق');
+    }
+  };
+
+  const handleDeleteCustomSource = async (cs: CustomSourceDomainRecord) => {
+    try {
+      await deleteCustomSourceDomain(cs.id);
+      setCustomSources((prev) => prev.filter((item) => item.id !== cs.id));
+      onToast(`تم حذف ${cs.label}`);
+    } catch {
+      onToast('تعذّر حذف النطاق حالياً');
+    }
+  };
+
+  const existingCatalogByKey = useMemo(() => {
+    const map = new Map<string, { title: string; episodesCount: number; seasonsCount: number; fromImported: boolean }>();
+    for (const item of catalog) {
+      if (item.category !== 'series') continue;
+      const k = makeSeriesLookupKey(item.title);
+      if (!k) continue;
+      const epCount = item.seasons.reduce((acc, s) => acc + s.episodes.length, 0) || item.latestEpisodeNumber || 0;
+      map.set(k, {
+        title: item.title,
+        episodesCount: epCount,
+        seasonsCount: item.seasons.length || 1,
+        fromImported: false,
+      });
+    }
+    for (const imp of importedSeriesList) {
+      const k = imp.normalizedKey || makeSeriesLookupKey(imp.title);
+      if (!k) continue;
+      map.set(k, {
+        title: imp.title,
+        episodesCount: imp.episodesCount,
+        seasonsCount: imp.seasonsCount,
+        fromImported: true,
+      });
+    }
+    return map;
+  }, [catalog, importedSeriesList]);
+
+  const handleSearchFullSeries = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = seriesSearchQuery.trim();
+    if (q.length < 2) {
+      setSeriesSearchError('يرجى كتابة اسم مسلسل من حرفين على الأقل.');
+      return;
+    }
+    setSeriesSearchError(null);
+    setSeriesSearchMessage(null);
+    setSearchingSeries(true);
+    try {
+      const res = await searchFullSeriesFromSources(q);
+      setSeriesSearchResults(res.results);
+      if (res.results.length > 0) {
+        setExpandedResultKey(res.results[0].key);
+        setSeriesSearchMessage(res.message);
+      } else {
+        setExpandedResultKey(null);
+        setSeriesSearchError(res.message);
+      }
+    } finally {
+      setSearchingSeries(false);
+    }
+  };
+
+  const handleImportOrMergeSeries = async (scraped: FullScrapedSeriesClient) => {
+    if (!authUser) return;
+    setSeriesSearchError(null);
+    setImportingResultKey(scraped.key);
+    try {
+      const saved = await saveOrMergeImportedSeries(authUser.uid, {
+        title: scraped.title,
+        category: 'series',
+        genre: scraped.genre,
+        year: scraped.year,
+        posterUrl: scraped.posterUrl,
+        description: scraped.description,
+        source: scraped.source,
+        externalUrl: scraped.externalUrl,
+        seasons: scraped.seasons,
+      });
+      if (!saved.ok) {
+        setSeriesSearchError(saved.error);
+        return;
+      }
+      setImportedSeriesList((prev) => {
+        const without = prev.filter((item) => item.id !== saved.id);
+        return [saved.record, ...without];
+      });
+      onSeriesImported?.(saved.record);
+      onToast(
+        saved.mode === 'merged'
+          ? `تم دمج «${scraped.title}» — أُضيفت ${toArabicDigits(saved.addedCount)} حلقة جديدة (الإجمالي: ${toArabicDigits(saved.totalEpisodes)} حلقة)`
+          : `تم سحب وإضافة «${scraped.title}» (${toArabicDigits(saved.totalSeasons)} مواسم · ${toArabicDigits(saved.totalEpisodes)} حلقة)`
+      );
+    } catch {
+      setSeriesSearchError('تعذّر حفظ المسلسل. تحقق من صلاحيات المشرف والاتصال.');
+    } finally {
+      setImportingResultKey(null);
+    }
+  };
+
+  const handleRefreshImportedSeries = async (imp: ImportedSeriesRecord) => {
+    if (!authUser) return;
+    setRefreshingImportedId(imp.id);
+    try {
+      const cleanName = imp.title.replace(/^مسلسل\s+/, '').trim();
+      const res = await searchFullSeriesFromSources(cleanName);
+      const match =
+        res.results.find((r) => r.key === imp.normalizedKey) ||
+        res.results.find((r) => makeSeriesLookupKey(r.title) === imp.normalizedKey) ||
+        res.results[0];
+      if (!match) {
+        onToast(`لم تتوفر حلقات جديدة لـ «${imp.title}» حالياً`);
+        return;
+      }
+      const saved = await saveOrMergeImportedSeries(authUser.uid, {
+        title: imp.title,
+        category: 'series',
+        genre: imp.genre,
+        year: imp.year,
+        posterUrl: match.posterUrl || imp.posterUrl,
+        description: match.description || imp.description,
+        source: match.source || imp.source,
+        externalUrl: match.externalUrl || imp.externalUrl,
+        seasons: match.seasons,
+      });
+      if (!saved.ok) {
+        onToast(saved.error);
+        return;
+      }
+      setImportedSeriesList((prev) => [
+        saved.record,
+        ...prev.filter((item) => item.id !== saved.id),
+      ]);
+      onSeriesImported?.(saved.record);
+      onToast(
+        saved.addedCount > 0
+          ? `تمت إضافة ${toArabicDigits(saved.addedCount)} حلقة جديدة إلى «${imp.title}»`
+          : `«${imp.title}» محدّث بالكامل (${toArabicDigits(saved.totalEpisodes)} حلقة)`
+      );
+    } finally {
+      setRefreshingImportedId(null);
+    }
+  };
+
+  const handleDeleteImported = async (imp: ImportedSeriesRecord) => {
+    try {
+      await deleteImportedSeries(imp.id);
+      setImportedSeriesList((prev) => prev.filter((item) => item.id !== imp.id));
+      onToast(`تم حذف «${imp.title}» من المحفوظات`);
+    } catch {
+      onToast('تعذّر حذف المسلسل حالياً');
     }
   };
 
@@ -1115,63 +1392,466 @@ export function AdminDashboardView({
                   );
                 })}
               </div>
+
+              {/* Add New Custom Source Domain */}
+              <div className="pt-6 border-t border-[#4CD7F6]/25 flex flex-col gap-4">
+                <div className="flex flex-col gap-1">
+                  <h3 className="font-headline text-lg font-bold text-[#DDE3EC]">
+                    إضافة نطاق جديد للسحب منه
+                  </h3>
+                  <p className="font-body text-xs sm:text-sm text-[#BCC9CD]">
+                    أضف أي نطاق موقع جديد ليقوم التطبيق بفحصه تلقائياً وسحب المسلسلات والأفلام منه بأمان.
+                  </p>
+                </div>
+
+                {customSourceError && (
+                  <div
+                    role="alert"
+                    className="px-4 py-2.5 rounded-xl bg-rose-500/12 border border-rose-400/35 text-rose-300 text-xs sm:text-sm font-semibold"
+                  >
+                    {customSourceError}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => void handleAddCustomSource(e)}
+                  className="grid grid-cols-1 md:grid-cols-12 gap-3"
+                >
+                  <input
+                    type="text"
+                    value={customLabelDraft}
+                    onChange={(e) => setCustomLabelDraft(e.target.value)}
+                    placeholder="اسم المصدر (مثال: مكتبة إضافية)"
+                    className="md:col-span-3 rounded-2xl bg-[#090F15]/80 border border-[#3D494C]/55 px-3.5 py-2.5 text-xs sm:text-sm text-[#DDE3EC] placeholder:text-[#BCC9CD]/55 outline-none focus:border-[#4CD7F6]"
+                  />
+                  <input
+                    type="text"
+                    dir="ltr"
+                    required
+                    value={customHostDraft}
+                    onChange={(e) => setCustomHostDraft(e.target.value)}
+                    placeholder="example.com"
+                    className="md:col-span-4 rounded-2xl bg-[#090F15]/80 border border-[#3D494C]/55 px-3.5 py-2.5 text-xs sm:text-sm text-[#DDE3EC] placeholder:text-[#BCC9CD]/55 outline-none focus:border-[#4CD7F6] text-left"
+                  />
+                  <select
+                    value={customTemplateDraft}
+                    onChange={(e) =>
+                      setCustomTemplateDraft(e.target.value as CustomSourceTemplateType)
+                    }
+                    className="md:col-span-3 rounded-2xl bg-[#090F15]/80 border border-[#3D494C]/55 px-3 py-2.5 text-xs sm:text-sm text-[#DDE3EC] outline-none focus:border-[#4CD7F6]"
+                  >
+                    <option value="auto">تعرّف تلقائي ذكي</option>
+                    <option value="larozaa">نمط لاروزا / لازورا</option>
+                    <option value="krmze">نمط قرمزي السريع</option>
+                    <option value="krmzi">نمط قرمزي ووردبريس</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={addingCustomSource}
+                    className="md:col-span-2 tv-focus inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-[#06B6D4] text-[#003640] hover:bg-[#4CD7F6] font-label text-xs sm:text-sm font-extrabold disabled:opacity-60 cursor-pointer"
+                  >
+                    {addingCustomSource ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Plus className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>{addingCustomSource ? 'جارٍ الفحص...' : 'فحص وإضافة'}</span>
+                  </button>
+                </form>
+
+                {customSources.length > 0 && (
+                  <div className="flex flex-col divide-y divide-[#3D494C]/35 pt-1">
+                    {customSources.map((cs) => {
+                      const probeStat = customProbeStats[cs.id];
+                      const isTesting = testingCustomId === cs.id;
+                      const templateLabels: Record<CustomSourceTemplateType, string> = {
+                        auto: 'تلقائي',
+                        larozaa: 'لاروزا/لازورا',
+                        krmze: 'قرمزي السريع',
+                        krmzi: 'قرمزي ووردبريس',
+                      };
+                      return (
+                        <div
+                          key={cs.id}
+                          className="py-3.5 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-title text-sm font-bold text-[#DDE3EC]">
+                                {cs.label}
+                              </span>
+                              <span dir="ltr" className="text-xs font-mono text-[#7BD0FF]">
+                                {cs.host}
+                              </span>
+                              <span className="text-[11px] text-[#BCC9CD]">
+                                ({templateLabels[cs.templateType]})
+                              </span>
+                            </div>
+                            <span className="text-xs text-[#BCC9CD] tabular-nums">
+                              {probeStat
+                                ? probeStat.ok
+                                  ? `آخر فحص: ${toArabicDigits(probeStat.count)} عمل`
+                                  : probeStat.message
+                                : cs.notes || 'مضاف من لوحة الإدارة'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isTesting}
+                              onClick={() => void handleTestCustomSource(cs)}
+                              className="tv-focus inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#252B31]/90 border border-[#4CD7F6]/35 text-[#4CD7F6] text-xs font-label font-semibold disabled:opacity-60 cursor-pointer"
+                            >
+                              {isTesting ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>فحص</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleCustomSource(cs)}
+                              className={`tv-focus px-3 py-1.5 rounded-full text-xs font-label font-semibold border cursor-pointer ${
+                                cs.enabled
+                                  ? 'bg-[#06B6D4]/20 border-[#4CD7F6]/45 text-[#4CD7F6]'
+                                  : 'bg-[#090F15]/80 border-[#3D494C]/50 text-[#BCC9CD]'
+                              }`}
+                            >
+                              {cs.enabled ? 'مفعّل' : 'موقوف'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteCustomSource(cs)}
+                              aria-label={`حذف ${cs.label}`}
+                              className="tv-focus p-2 rounded-full bg-rose-500/12 border border-rose-400/30 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </section>
           )}
 
           {/* TAB 3: CONTENT & CHANNELS */}
           {activeTab === 'content' && (
-            <section className="rounded-[28px] border border-[#4CD7F6]/30 bg-[#1A2027]/65 backdrop-blur-xl p-6 sm:p-8 flex flex-col gap-6">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-6">
+              {/* FULL MULTI-SEASON SERIES SEARCH & IMPORT STUDIO */}
+              <section
+                aria-label="بحث وسحب مسلسل كامل بكل أجزائه"
+                className="rounded-[28px] border border-[#4CD7F6]/35 bg-[#1A2027]/65 backdrop-blur-xl p-6 sm:p-8 flex flex-col gap-5 shadow-2xl"
+              >
+                <div className="flex flex-col gap-1.5">
                   <h2 className="font-headline text-2xl font-bold text-[#DDE3EC]">
-                    ملخص المحتوى والقنوات المباشرة
+                    سحب مسلسل كامل بكل أجزائه وحلقاته
                   </h2>
                   <p className="font-body text-sm text-[#BCC9CD]">
-                    الأعداد الحالية المحمّلة من مكتبة شاشتي الحقيقية.
+                    اكتب اسم المسلسل ليتم البحث في جميع المصادر وجلب كل المواسم والحلقات. إذا كان المسلسل موجوداً مسبقاً، تُدمج الحلقات الجديدة إليه تلقائياً دون فقدان أي حلقة.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onSyncSources}
-                  disabled={isSyncing}
-                  className="tv-focus inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#06B6D4] text-[#003640] font-label text-sm font-bold disabled:opacity-60 cursor-pointer"
-                >
-                  <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>{isSyncing ? 'جارٍ التحديث...' : 'مزامنة المكتبة الآن'}</span>
-                </button>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {(
-                  [
-                    { id: 'series', label: 'المسلسلات', count: catalogStats.series, icon: Clapperboard },
-                    { id: 'movies', label: 'الأفلام', count: catalogStats.movies, icon: Film },
-                    { id: 'live', label: 'التلفاز', count: catalogStats.live, icon: Radio },
-                    { id: 'sports', label: 'الرياضة', count: catalogStats.sports, icon: Trophy },
-                  ] as const
-                ).map((entry) => {
-                  const Icon = entry.icon;
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => onOpenSection(entry.id)}
-                      className="tv-focus rounded-2xl bg-[#090F15]/75 border border-[#3D494C]/45 hover:border-[#4CD7F6]/55 p-5 flex flex-col gap-3 text-right transition-colors cursor-pointer"
-                    >
-                      <span className="w-10 h-10 rounded-xl bg-[#06B6D4]/20 border border-[#4CD7F6]/35 flex items-center justify-center text-[#4CD7F6]">
-                        <Icon className="w-5 h-5" aria-hidden="true" />
-                      </span>
-                      <div className="flex flex-col gap-0.5">
-                        <span className="font-body text-xs text-[#BCC9CD]">{entry.label}</span>
-                        <span className="font-headline text-2xl font-bold text-[#DDE3EC] tabular-nums">
-                          {toArabicDigits(entry.count)}
+                <form
+                  onSubmit={(e) => void handleSearchFullSeries(e)}
+                  className="flex flex-col sm:flex-row gap-3"
+                >
+                  <label className="flex-1 flex items-center gap-2.5 rounded-full bg-[#090F15]/85 border border-[#4CD7F6]/35 px-4 py-2.5 focus-within:border-[#4CD7F6]">
+                    <Search className="w-4 h-4 text-[#4CD7F6] shrink-0" aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={seriesSearchQuery}
+                      onChange={(e) => {
+                        setSeriesSearchQuery(e.target.value);
+                        if (seriesSearchError) setSeriesSearchError(null);
+                      }}
+                      placeholder="اكتب اسم المسلسل (مثال: الهيبة، المدينة البعيدة، الأعراف)..."
+                      className="w-full bg-transparent text-sm text-[#DDE3EC] placeholder:text-[#BCC9CD]/60 outline-none"
+                    />
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={searchingSeries}
+                    className="tv-focus inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-[#06B6D4] text-[#003640] hover:bg-[#4CD7F6] font-label text-sm font-extrabold disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    {searchingSeries ? (
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Download className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>{searchingSeries ? 'جارٍ البحث والسحب...' : 'بحث وسحب الكل'}</span>
+                  </button>
+                </form>
+
+                {seriesSearchError && (
+                  <div
+                    role="alert"
+                    className="px-4 py-2.5 rounded-xl bg-rose-500/12 border border-rose-400/35 text-rose-300 text-xs sm:text-sm font-semibold"
+                  >
+                    {seriesSearchError}
+                  </div>
+                )}
+
+                {seriesSearchMessage && !seriesSearchError && (
+                  <div className="px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-400/30 text-emerald-200 text-xs sm:text-sm font-semibold">
+                    {seriesSearchMessage}
+                  </div>
+                )}
+
+                {seriesSearchResults.length > 0 && (
+                  <div className="flex flex-col gap-4 pt-1">
+                    {seriesSearchResults.map((resItem) => {
+                      const existingMeta = existingCatalogByKey.get(resItem.key);
+                      const isExpanded = expandedResultKey === resItem.key;
+                      const isImporting = importingResultKey === resItem.key;
+                      return (
+                        <div
+                          key={resItem.key}
+                          className="rounded-2xl bg-[#090F15]/80 border border-[#4CD7F6]/25 p-4 sm:p-5 flex flex-col gap-4"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="flex items-start gap-3.5 min-w-0">
+                              <div className="w-16 h-24 rounded-xl overflow-hidden bg-[#1A2027] border border-[#3D494C]/50 shrink-0 flex items-center justify-center">
+                                {resItem.posterUrl ? (
+                                  <img
+                                    src={resItem.posterUrl}
+                                    alt={resItem.title}
+                                    className="w-full h-full object-cover"
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  <Clapperboard className="w-6 h-6 text-[#4CD7F6]/60" aria-hidden="true" />
+                                )}
+                              </div>
+
+                              <div className="flex flex-col gap-1.5 min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h3 className="font-headline text-lg font-bold text-[#DDE3EC]">
+                                    {resItem.title}
+                                  </h3>
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-full border text-[11px] font-label font-semibold ${
+                                      existingMeta
+                                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                                        : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                                    }`}
+                                  >
+                                    {existingMeta ? 'موجود — سيُدمج الجديد' : 'جديد'}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#BCC9CD] tabular-nums">
+                                  <span className="inline-flex items-center gap-1 text-[#4CD7F6] font-semibold">
+                                    <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+                                    {toArabicDigits(resItem.seasonsCount)} {resItem.seasonsCount === 1 ? 'موسم' : 'مواسم'}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="font-semibold text-[#DDE3EC]">
+                                    {toArabicDigits(resItem.episodesCount)} حلقة
+                                  </span>
+                                  {existingMeta && (
+                                    <>
+                                      <span>·</span>
+                                      <span className="text-amber-200">
+                                        الموجود حالياً: {toArabicDigits(existingMeta.episodesCount)} حلقة
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                  {resItem.seasons.map((season) => (
+                                    <span
+                                      key={`${resItem.key}-s${season.number}`}
+                                      className="px-2.5 py-0.5 rounded-lg bg-[#1A2027] border border-[#3D494C]/55 text-[11px] text-[#DDE3EC] tabular-nums"
+                                    >
+                                      {season.label}: {toArabicDigits(season.episodes.length)} حلقة
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedResultKey(isExpanded ? null : resItem.key)}
+                                className="tv-focus inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#1A2027] border border-[#3D494C]/55 text-[#DDE3EC] text-xs font-label font-semibold cursor-pointer"
+                              >
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                                <span>{isExpanded ? 'إخفاء الحلقات' : 'عرض الحلقات'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isImporting}
+                                onClick={() => void handleImportOrMergeSeries(resItem)}
+                                className="tv-focus inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#06B6D4] text-[#003640] hover:bg-[#4CD7F6] text-xs sm:text-sm font-label font-extrabold disabled:opacity-60 cursor-pointer"
+                              >
+                                {isImporting ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Download className="w-4 h-4" aria-hidden="true" />
+                                )}
+                                <span>
+                                  {isImporting
+                                    ? 'جارٍ الحفظ...'
+                                    : existingMeta
+                                      ? 'دمج وإضافة الحلقات'
+                                      : 'سحب وإضافة للمكتبة'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="pt-3 border-t border-[#3D494C]/40 flex flex-col gap-3 max-h-64 overflow-y-auto">
+                              {resItem.seasons.map((season) => (
+                                <div key={`${resItem.key}-exp-${season.number}`} className="flex flex-col gap-1.5">
+                                  <span className="text-xs font-label font-bold text-[#4CD7F6]">
+                                    {season.label} ({toArabicDigits(season.episodes.length)} حلقة)
+                                  </span>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {season.episodes.map((ep) => (
+                                      <span
+                                        key={ep.id}
+                                        className="min-w-[34px] text-center px-2 py-1 rounded-lg bg-[#1A2027]/90 border border-[#3D494C]/45 text-[11px] text-[#DDE3EC] tabular-nums"
+                                        title={ep.title}
+                                      >
+                                        {toArabicDigits(ep.number)}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Saved Multi-Season Imported Library */}
+                <div className="pt-5 border-t border-[#3D494C]/40 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-headline text-base font-bold text-[#DDE3EC]">
+                      المسلسلات المسحوبة المحفوظة
+                    </h3>
+                    <span className="text-xs text-[#BCC9CD] tabular-nums">
+                      {loadingImportedSeries ? '...' : `${toArabicDigits(importedSeriesList.length)} مسلسل`}
+                    </span>
+                  </div>
+
+                  {importedSeriesList.length === 0 ? (
+                    <p className="text-xs text-[#BCC9CD]">
+                      لم يتم سحب مسلسلات كاملة بعد. ابحث عن أي مسلسل أعلاه لسحبه بكل أجزائه.
+                    </p>
+                  ) : (
+                    <div className="flex flex-col divide-y divide-[#3D494C]/35">
+                      {importedSeriesList.map((imp) => {
+                        const isRefreshing = refreshingImportedId === imp.id;
+                        return (
+                          <div
+                            key={imp.id}
+                            className="py-3 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="flex flex-col gap-0.5 min-w-0">
+                              <span className="font-title text-sm font-bold text-[#DDE3EC]">
+                                {imp.title}
+                              </span>
+                              <span className="text-xs text-[#BCC9CD] tabular-nums">
+                                {toArabicDigits(imp.seasonsCount)} {imp.seasonsCount === 1 ? 'موسم' : 'مواسم'} · {toArabicDigits(imp.episodesCount)} حلقة · آخر تحديث {formatDateArabic(imp.updatedAtMs)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isRefreshing}
+                                onClick={() => void handleRefreshImportedSeries(imp)}
+                                className="tv-focus inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#252B31]/90 border border-[#4CD7F6]/40 text-[#4CD7F6] text-xs font-label font-semibold disabled:opacity-60 cursor-pointer"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                                <span>{isRefreshing ? 'جارٍ التحديث...' : 'تحديث الحلقات'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteImported(imp)}
+                                aria-label={`حذف ${imp.title}`}
+                                className="tv-focus p-2 rounded-full bg-rose-500/12 border border-rose-400/30 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              <section className="rounded-[28px] border border-[#4CD7F6]/30 bg-[#1A2027]/65 backdrop-blur-xl p-6 sm:p-8 flex flex-col gap-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-col gap-1">
+                    <h2 className="font-headline text-2xl font-bold text-[#DDE3EC]">
+                      ملخص المحتوى والقنوات المباشرة
+                    </h2>
+                    <p className="font-body text-sm text-[#BCC9CD]">
+                      الأعداد الحالية المحمّلة من مكتبة شاشتي الحقيقية.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onSyncSources}
+                    disabled={isSyncing}
+                    className="tv-focus inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#06B6D4] text-[#003640] font-label text-sm font-bold disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{isSyncing ? 'جارٍ التحديث...' : 'مزامنة المكتبة الآن'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {(
+                    [
+                      { id: 'series', label: 'المسلسلات', count: catalogStats.series, icon: Clapperboard },
+                      { id: 'movies', label: 'الأفلام', count: catalogStats.movies, icon: Film },
+                      { id: 'live', label: 'التلفاز', count: catalogStats.live, icon: Radio },
+                      { id: 'sports', label: 'الرياضة', count: catalogStats.sports, icon: Trophy },
+                    ] as const
+                  ).map((entry) => {
+                    const Icon = entry.icon;
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => onOpenSection(entry.id)}
+                        className="tv-focus rounded-2xl bg-[#090F15]/75 border border-[#3D494C]/45 hover:border-[#4CD7F6]/55 p-5 flex flex-col gap-3 text-right transition-colors cursor-pointer"
+                      >
+                        <span className="w-10 h-10 rounded-xl bg-[#06B6D4]/20 border border-[#4CD7F6]/35 flex items-center justify-center text-[#4CD7F6]">
+                          <Icon className="w-5 h-5" aria-hidden="true" />
                         </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-body text-xs text-[#BCC9CD]">{entry.label}</span>
+                          <span className="font-headline text-2xl font-bold text-[#DDE3EC] tabular-nums">
+                            {toArabicDigits(entry.count)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
           )}
 
           {/* TAB 3: SUBSCRIBERS */}

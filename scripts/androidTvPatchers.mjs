@@ -15,6 +15,7 @@ export const ANDROID_TV_REQUIRED_FALSE_FEATURES = [
   'android.hardware.telephony',
   'android.hardware.microphone',
   'android.hardware.wifi',
+  'android.hardware.ethernet',
   'android.hardware.screen.landscape',
 ];
 
@@ -85,6 +86,14 @@ export function patchAndroidManifestXml(rawManifest) {
     manifest = manifest.replace('<application', `${featureBlock}\n\n    <application`);
   }
 
+  // 3b. Declare support for all TV & tablet screen sizes and densities
+  if (!manifest.includes('<supports-screens')) {
+    manifest = manifest.replace(
+      '<application',
+      `    <supports-screens android:smallScreens="true" android:normalScreens="true" android:largeScreens="true" android:xlargeScreens="true" android:anyDensity="true" />\n\n    <application`
+    );
+  }
+
   // 4. Patch <application ...> attributes for Android 9+ TV security config, banner, heap, acceleration & Back key
   manifest = manifest.replace(/<application\b([^>]*)>/, (_full, attrs) => {
     let nextAttrs = attrs;
@@ -96,6 +105,7 @@ export function patchAndroidManifestXml(rawManifest) {
         nextAttrs += `\n        ${attrName}="${attrValue}"`;
       }
     };
+    ensureAppAttr('android:supportsRtl', 'true');
     ensureAppAttr('android:banner', '@drawable/tv_banner');
     ensureAppAttr('android:usesCleartextTraffic', 'true');
     ensureAppAttr('android:networkSecurityConfig', '@xml/network_security_config');
@@ -129,7 +139,7 @@ export function patchAndroidManifestXml(rawManifest) {
       };
       ensureActivityAttr('android:exported', 'true');
       ensureActivityAttr('android:launchMode', 'singleTask');
-      ensureActivityAttr('android:screenOrientation', 'sensorLandscape');
+      ensureActivityAttr('android:screenOrientation', 'landscape');
       ensureActivityAttr('android:resizeableActivity', 'true');
       ensureActivityAttr('android:configChanges', FULL_CONFIG_CHANGES);
       return `<activity${nextAttrs}>`;
@@ -184,6 +194,13 @@ export function patchAndroidAppBuildGradle(rawBuildGradle) {
     gradle = gradle.replace(
       /android\s*\{/,
       `android {\n    splits {\n        abi {\n            enable false\n        }\n    }`
+    );
+  }
+
+  if (!gradle.includes('useLegacyPackaging')) {
+    gradle = gradle.replace(
+      /android\s*\{/,
+      `android {\n    packaging {\n        jniLibs {\n            useLegacyPackaging true\n        }\n    }`
     );
   }
 
@@ -260,83 +277,106 @@ import com.getcapacitor.BridgeActivity;`;
   const patchedClass = `public class MainActivity extends BridgeActivity {
     // SHASHTY_ANDROID_9_COMPAT
     private void applyImmersiveTvUi() {
-        View decor = getWindow().getDecorView();
-        decor.setBackgroundColor(Color.parseColor("#0E141A"));
-        decor.setSystemUiVisibility(
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        );
+        try {
+            View decor = getWindow().getDecorView();
+            decor.setBackgroundColor(Color.parseColor("#0E141A"));
+            decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            );
+        } catch (Throwable ignored) {
+            // Some restricted TV launchers do not allow immersive system UI flags
+        }
     }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            getWindow().setAttributes(lp);
+        try {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(lp);
+            }
+        } catch (Throwable ignored) {
         }
         applyImmersiveTvUi();
 
-        if (this.bridge != null && this.bridge.getWebView() != null) {
-            WebView webView = this.bridge.getWebView();
-            webView.setBackgroundColor(Color.parseColor("#0E141A"));
-            webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                webView.setBackgroundColor(Color.parseColor("#0E141A"));
+                // Avoid forcing LAYER_TYPE_HARDWARE on WebView directly; many Android 9 TV GPUs render black screens.
 
-            WebSettings settings = webView.getSettings();
-            settings.setJavaScriptEnabled(true);
-            settings.setMediaPlaybackRequiresUserGesture(false);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-            settings.setDomStorageEnabled(true);
-            settings.setDatabaseEnabled(true);
-            settings.setAllowFileAccess(true);
-            settings.setAllowContentAccess(true);
-            settings.setUseWideViewPort(true);
-            settings.setLoadWithOverviewMode(true);
-            settings.setNeedInitialFocus(true);
-            settings.setJavaScriptCanOpenWindowsAutomatically(false);
-            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                settings.setSafeBrowsingEnabled(false);
-            }
-
-            try {
-                CookieManager cookieManager = CookieManager.getInstance();
-                cookieManager.setAcceptCookie(true);
-                cookieManager.setAcceptThirdPartyCookies(webView, true);
-            } catch (Exception ignored) {
-                // Ignore WebView cookie manager errors on restricted TV ROMs
-            }
-
-            webView.setFocusable(true);
-            webView.setFocusableInTouchMode(true);
-            webView.requestFocus();
-
-            getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-                @Override
-                public void handleOnBackPressed() {
-                    webView.evaluateJavascript(
-                        "(function(){var p=document.querySelector('[data-player-dialog=true]');var evt=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});var handled=!window.dispatchEvent(evt);return Boolean(p||handled);})()",
-                        result -> {
-                            if (!"true".equals(result)) {
-                                if (webView.canGoBack()) {
-                                    webView.goBack();
-                                } else {
-                                    setEnabled(false);
-                                    getOnBackPressedDispatcher().onBackPressed();
-                                    setEnabled(true);
-                                }
-                            }
-                        }
-                    );
+                WebSettings settings = webView.getSettings();
+                settings.setJavaScriptEnabled(true);
+                settings.setMediaPlaybackRequiresUserGesture(false);
+                settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                settings.setDomStorageEnabled(true);
+                settings.setDatabaseEnabled(true);
+                settings.setAllowFileAccess(true);
+                settings.setAllowContentAccess(true);
+                settings.setUseWideViewPort(true);
+                settings.setLoadWithOverviewMode(true);
+                settings.setNeedInitialFocus(true);
+                settings.setJavaScriptCanOpenWindowsAutomatically(false);
+                settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try {
+                        settings.setSafeBrowsingEnabled(false);
+                    } catch (Throwable ignored) {
+                    }
                 }
-            });
+
+                try {
+                    CookieManager cookieManager = CookieManager.getInstance();
+                    cookieManager.setAcceptCookie(true);
+                    cookieManager.setAcceptThirdPartyCookies(webView, true);
+                } catch (Throwable ignored) {
+                    // Ignore WebView cookie manager errors on restricted TV ROMs
+                }
+
+                webView.setFocusable(true);
+                webView.setFocusableInTouchMode(true);
+                webView.requestFocus();
+
+                getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        try {
+                            webView.evaluateJavascript(
+                                "(function(){var p=document.querySelector('[data-player-dialog=true]');var evt=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});var handled=!window.dispatchEvent(evt);return Boolean(p||handled);})()",
+                                result -> {
+                                    if (!"true".equals(result)) {
+                                        if (webView.canGoBack()) {
+                                            webView.goBack();
+                                        } else {
+                                            setEnabled(false);
+                                            getOnBackPressedDispatcher().onBackPressed();
+                                            setEnabled(true);
+                                        }
+                                    }
+                                }
+                            );
+                        } catch (Throwable ignored) {
+                            setEnabled(false);
+                            getOnBackPressedDispatcher().onBackPressed();
+                            setEnabled(true);
+                        }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
+            // Keep Activity alive even if a TV ROM omits optional WebView settings APIs
         }
     }
 

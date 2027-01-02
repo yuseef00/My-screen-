@@ -7,6 +7,7 @@ import {
   ALLOWED_SOURCES,
   applyApiCorsHeaders,
   checkApiRateLimit,
+  fetchCustomSourceCatalog,
   fetchSourceCatalog,
   getLiveChannelsDataset,
   getLiveResolvePayload,
@@ -17,7 +18,9 @@ import {
   handleHlsProxy,
   handleImageProxy,
   isAllowedSourceId,
+  isValidCustomSourceTemplate,
   runSourcesHealthCheck,
+  searchAndScrapeFullSeries,
   validateMirrorHostname,
 } from './lib/catalogBackend';
 import { toArabicDigits } from './src/utils/catalogLogic';
@@ -120,7 +123,7 @@ async function startServer() {
         message: 'تعذّر التحديث حالياً.',
         fetchedAt: Date.now(),
         items: [],
-        ...(report ? { healthStatus: report.status } : {}),
+        ...(report ? { healthStatus: report.status, activeHost: report.activeHost } : {}),
       });
       return;
     }
@@ -135,7 +138,13 @@ async function startServer() {
       message: `تم التحديث بنجاح (${toArabicDigits(items.length)} عمل).`,
       fetchedAt: Date.now(),
       items,
-      ...(report ? { healthStatus: report.status } : {}),
+      ...(report
+        ? {
+            healthStatus: report.status,
+            activeHost: report.activeHost,
+            autoAdopted: Boolean(report.autoAdopted),
+          }
+        : {}),
     });
   });
 
@@ -164,19 +173,98 @@ async function startServer() {
     }
   });
 
+  app.get('/api/sources/custom-fetch', async (req, res) => {
+    if (!checkApiRateLimit(req, 'custom-sources', 25)) {
+      res.status(429).json({
+        ok: false,
+        itemCount: 0,
+        items: [],
+        message: 'يرجى الانتظار قليلاً قبل إعادة الفحص.',
+      });
+      return;
+    }
+    const rawHost = typeof req.query.host === 'string' ? req.query.host : '';
+    const validHost = validateMirrorHostname(rawHost);
+    if (!validHost) {
+      res.status(400).json({
+        ok: false,
+        itemCount: 0,
+        items: [],
+        message: 'صيغة النطاق غير صالحة. أدخل نطاقاً فقط مثل example.com.',
+      });
+      return;
+    }
+    const rawTpl = typeof req.query.template === 'string' ? req.query.template : 'auto';
+    const template = isValidCustomSourceTemplate(rawTpl) ? rawTpl : 'auto';
+    const persist = req.query.persist === '1' || req.query.persist === 'true';
+
+    try {
+      const result = await fetchCustomSourceCatalog(validHost, template, persist);
+      res.json(result);
+    } catch {
+      res.status(502).json({
+        ok: false,
+        host: validHost,
+        template,
+        detectedTemplate: template,
+        itemCount: 0,
+        items: [],
+        message: 'تعذّر الاتصال بهذا النطاق حالياً.',
+      });
+    }
+  });
+
   app.get('/api/series/episodes', async (req, res) => {
     if (!checkApiRateLimit(req, 'episodes', 60)) {
       res.status(429).json({ ok: false, episodes: [], message: 'يرجى الانتظار قليلاً.' });
       return;
     }
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const rawTitle = typeof req.query.title === 'string' ? req.query.title : '';
     const rawAlts = Array.isArray(req.query.alt)
       ? req.query.alt.filter((v): v is string => typeof v === 'string')
       : typeof req.query.alt === 'string'
         ? [req.query.alt]
         : [];
-    const result = await getSeriesEpisodesPayload(rawUrl, rawAlts);
+    const result = await getSeriesEpisodesPayload(rawUrl, rawAlts, rawTitle);
     res.status(result.status).json(result.body);
+  });
+
+  app.get('/api/series/search-scrape', async (req, res) => {
+    if (!checkApiRateLimit(req, 'series-search-scrape', 16)) {
+      res.status(429).json({
+        ok: false,
+        query: '',
+        results: [],
+        searchedSources: [],
+        message: 'يرجى الانتظار قليلاً قبل البحث مجدداً.',
+      });
+      return;
+    }
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (rawQuery.length < 2 || rawQuery.length > 80) {
+      res.status(400).json({
+        ok: false,
+        query: rawQuery,
+        results: [],
+        searchedSources: [],
+        message: 'يرجى كتابة اسم مسلسل من حرفين إلى ٨٠ حرفاً.',
+      });
+      return;
+    }
+    const forceExternalWeb = req.query.external === '1' || req.query.external === 'true';
+    try {
+      const result = await searchAndScrapeFullSeries(rawQuery, { forceExternalWeb });
+      res.json(result);
+    } catch {
+      res.status(502).json({
+        ok: false,
+        query: rawQuery,
+        results: [],
+        searchedSources: [],
+        message: 'تعذّر البحث في المصادر حالياً.',
+      });
+    }
   });
 
   app.get('/api/player/resolve', async (req, res) => {

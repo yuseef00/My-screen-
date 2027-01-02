@@ -5,6 +5,7 @@ import type {
   MediaItem,
   PlaybackServer,
   PosterTheme,
+  Season,
   SourceId,
   SubtitleCue,
   WatchProgressEntry,
@@ -822,6 +823,15 @@ export function parseExternalHtmlCatalog(
   return results;
 }
 
+export function hasExplicitEpisodeNumber(title: string): boolean {
+  if (!title || typeof title !== 'string') return false;
+  const normalizedDigits = title.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  if (/(?:الحلقه|الحلقة|حلقه|حلقة|ep(?:isode)?)\s*\.?\s*\d{1,4}/i.test(normalizedDigits)) {
+    return true;
+  }
+  return /(?:^|\s)\d{1,3}\s*$/.test(normalizedDigits.trim());
+}
+
 export function extractEpisodeNumberFromTitle(title: string, fallback = 1): number {
   const normalizedDigits = title.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
   const m = normalizedDigits.match(/(?:الحلقه|الحلقة|حلقه|حلقة|ep(?:isode)?)\s*\.?\s*(\d{1,4})/i);
@@ -1295,6 +1305,8 @@ export function parseLarozaaSeriesEpisodes(
   const anchorPattern = /<a\b([^>]*?(?:video|watch)\.php\?vid=[a-zA-Z0-9_-]+[^>]*)>/gi;
   const byNumber = new Map<number, { episode: Episode; exactMatch: boolean }>();
   const seenVids = new Set<string>();
+  let fallbackSingle: Episode | null = null;
+  const promoRegex = /(?:برومو|اعلان|إعلان|تشويق|تريلر|trailer|promo|teaser)/i;
 
   let match: RegExpExecArray | null;
   while ((match = anchorPattern.exec(html)) !== null) {
@@ -1307,7 +1319,7 @@ export function parseLarozaaSeriesEpisodes(
 
     const titleMatch = attrs.match(/\btitle=["']([^"']+)["']/i);
     const rawTitle = cleanExternalTitle(titleMatch?.[1] || '');
-    if (!rawTitle) continue;
+    if (!rawTitle || promoRegex.test(rawTitle)) continue;
 
     const candidateRoot = normalizeArabicSearch(extractSeriesTitleFromEpisode(rawTitle));
     if (seriesRoot.length >= 4 && !isMatchingSeriesRoot(seriesRoot, candidateRoot)) {
@@ -1325,6 +1337,21 @@ export function parseLarozaaSeriesEpisodes(
     }
 
     seenVids.add(vid);
+
+    // Reject series-hub/overview links that carry no explicit episode number so they never become phantom episodes
+    if (!hasExplicitEpisodeNumber(rawTitle)) {
+      if (!fallbackSingle && candidateRoot === seriesRoot) {
+        fallbackSingle = buildEpisodeObject({
+          id: `l-ep-${vid}`,
+          number: 1,
+          title: rawTitle,
+          thumbnail: posterUrl,
+          externalUrl: resolvedUrl,
+        });
+      }
+      continue;
+    }
+
     const epNum = extractEpisodeNumberFromTitle(rawTitle, byNumber.size + 1);
     const exactMatch = candidateRoot === seriesRoot;
     const existing = byNumber.get(epNum);
@@ -1347,7 +1374,7 @@ export function parseLarozaaSeriesEpisodes(
   if (currentUrl) {
     try {
       const vid = new URL(currentUrl).searchParams.get('vid');
-      const hasExplicitEp = /(?:الحلقة|الحلقه|حلقة|حلقه)\s*\d+/i.test(currentTitle);
+      const hasExplicitEp = hasExplicitEpisodeNumber(currentTitle) && !promoRegex.test(currentTitle);
       if (vid && !seenVids.has(vid) && (hasExplicitEp || byNumber.size === 0)) {
         const epNum = extractEpisodeNumberFromTitle(currentTitle, byNumber.size + 1);
         if (!byNumber.has(epNum)) {
@@ -1366,6 +1393,10 @@ export function parseLarozaaSeriesEpisodes(
     } catch {
       // ignore invalid currentUrl
     }
+  }
+
+  if (byNumber.size === 0 && fallbackSingle) {
+    return { posterUrl, episodes: [fallbackSingle] };
   }
 
   const episodes = Array.from(byNumber.values())
@@ -1567,11 +1598,15 @@ export function mergeEpisodesAcrossSources(
   lists: Array<{ source: SourceId; episodes: Episode[] }>
 ): Episode[] {
   const byNumber = new Map<number, { priority: number; episode: Episode }>();
+  const hasAnyExplicit = lists.some((list) =>
+    list.episodes.some((ep) => ep && hasExplicitEpisodeNumber(ep.title))
+  );
 
   for (const list of lists) {
     const priority = EPISODE_SOURCE_PRIORITY[list.source] ?? 0;
     for (const ep of list.episodes) {
-      if (!ep || !Number.isFinite(ep.number)) continue;
+      if (!ep || !Number.isFinite(ep.number) || ep.number <= 0) continue;
+      if (hasAnyExplicit && !hasExplicitEpisodeNumber(ep.title)) continue;
       const existing = byNumber.get(ep.number);
       if (!existing || priority > existing.priority) {
         byNumber.set(ep.number, { priority, episode: ep });
@@ -1984,5 +2019,729 @@ export function groupCatalogByCategoryLists(items: MediaItem[]): CategoryListGro
 
   return ordered;
 }
+
+const ARABIC_SEASON_ORDINAL_MAP: Array<[RegExp, number]> = [
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:الاول|الأول|الاوّل|1)(?:\s|$|[-–:])/i, 1],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:الثاني|الثانى|2)(?:\s|$|[-–:])/i, 2],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:الثالث|3)(?:\s|$|[-–:])/i, 3],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:الرابع|4)(?:\s|$|[-–:])/i, 4],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:الخامس|5)(?:\s|$|[-–:])/i, 5],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:السادس|6)(?:\s|$|[-–:])/i, 6],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:السابع|7)(?:\s|$|[-–:])/i, 7],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:الثامن|8)(?:\s|$|[-–:])/i, 8],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:التاسع|9)(?:\s|$|[-–:])/i, 9],
+  [/(?:الموسم|الجزء|الجزئ)\s*(?:العاشر|10)(?:\s|$|[-–:])/i, 10],
+];
+
+const ARABIC_SEASON_LABELS: Record<number, string> = {
+  1: 'الموسم الأول',
+  2: 'الموسم الثاني',
+  3: 'الموسم الثالث',
+  4: 'الموسم الرابع',
+  5: 'الموسم الخامس',
+  6: 'الموسم السادس',
+  7: 'الموسم السابع',
+  8: 'الموسم الثامن',
+  9: 'الموسم التاسع',
+  10: 'الموسم العاشر',
+};
+
+const PROMO_EPISODE_RE = /(?:برومو|اعلان|إعلان|تشويق|تريلر|trailer|promo|teaser)/i;
+
+export function formatSeasonLabelArabic(seasonNumber: number): string {
+  const safe = Math.max(1, Math.floor(seasonNumber));
+  return ARABIC_SEASON_LABELS[safe] || `الموسم ${toArabicDigits(safe)}`;
+}
+
+/**
+ * Extracts season/part number from Arabic or English series titles
+ * (supports "الجزء الاول", "الموسم الثاني", "الهيبة 2 - العودة الحلقة 14", "بيت بابا 2", "Season 3", etc.).
+ */
+export function extractSeasonNumberFromTitle(rawTitle: string): number {
+  if (!rawTitle || typeof rawTitle !== 'string') return 1;
+  const ascii = rawTitle
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Check explicit Arabic season/part words before stripping episode suffix
+  const beforeEpisode = ascii.replace(/(?:الحلقة|الحلقه|حلقة|حلقه|ep(?:isode)?)\s*\.?\s*\d+.*$/i, '').trim();
+
+  for (const [re, num] of ARABIC_SEASON_ORDINAL_MAP) {
+    if (re.test(beforeEpisode)) return num;
+  }
+
+  const explicitNum = beforeEpisode.match(/(?:الموسم|الجزء|الجزئ|season)\s*(\d{1,2})(?:\s|$|[-–:])/i);
+  if (explicitNum) {
+    const n = Number(explicitNum[1]);
+    if (n >= 1 && n <= 30) return n;
+  }
+
+  const shortMarker = beforeEpisode.match(/(?:^|\s)(?:ج|م|s)\s*0?(\d{1,2})(?:\s|$|[-–:])/i);
+  if (shortMarker) {
+    const n = Number(shortMarker[1]);
+    if (n >= 1 && n <= 30) return n;
+  }
+
+  // Matches "مسلسل الهيبة 2 - العودة" (number right before subtitle dash)
+  const beforeDash = beforeEpisode.match(/\s(\d{1,2})\s*[-–:]\s*\S/);
+  if (beforeDash) {
+    const n = Number(beforeDash[1]);
+    if (n >= 1 && n <= 25) return n;
+  }
+
+  // Matches trailing season digit right after title (e.g. "مسلسل بيت بابا 2"), ignoring years like 2026
+  const trailing = beforeEpisode.match(/\s(\d{1,2})\s*$/);
+  if (trailing) {
+    const n = Number(trailing[1]);
+    if (n >= 2 && n <= 25) return n;
+  }
+
+  return 1;
+}
+
+/**
+ * Extracts the root series name without episode, season/part, or subtitle/dubbed suffixes
+ * so every season of the same show can be grouped together cleanly.
+ */
+export function extractRootSeriesName(rawTitle: string): string {
+  const base = extractSeriesTitleFromEpisode(rawTitle)
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/\s*[-–|:]?\s*(?:الموسم|الجزء|الجزئ)\s*(?:الاول|الأول|الاوّل|الثاني|الثانى|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر|\d{1,2}).*$/i, '')
+    .replace(/\s*[-–|:]?\s*(?:season|s)\s*\d{1,2}.*$/i, '')
+    .replace(/\s+(?:ج|م)\s*\d{1,2}(?:\s+[-–:].*)?$/i, '')
+    .replace(/\s+\d{1,2}\s*[-–:]\s*[\u0600-\u06FFA-Za-z].*$/i, '')
+    .replace(/\s+\d{1,2}\s*$/i, '')
+    .replace(/\s*(?:مترجم(?:ة)?|مدبلج(?:ة)?|كامل(?:ة)?|اون\s*لاين|أون\s*لاين)\s*$/i, '')
+    .replace(/[-–:|]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return base || extractSeriesTitleFromEpisode(rawTitle);
+}
+
+/**
+ * Normalizes a series root name into a consistent comparison key for matching & merging.
+ */
+export function makeSeriesLookupKey(rawTitle: string): string {
+  const root = extractRootSeriesName(rawTitle);
+  return normalizeArabicSearch(root)
+    .replace(/^(?:مسلسل|فيلم|برنامج|انمي|كرتون)\s+/, '')
+    .replace(/[-–:|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const SEASON_SOURCE_PRIORITY: Record<SourceId, number> = {
+  krmze: 1,
+  krmzi: 2,
+  lazora: 3,
+  larozaa: 4,
+};
+
+/**
+ * Groups episodes with detected season numbers into clean sorted Season[] arrays,
+ * filtering bogus/promo/unnumbered entries and preferring the strongest source per episode.
+ */
+export function groupEpisodesIntoSeasons(
+  entries: Array<{ seasonNumber: number; source: SourceId; episode: Episode }>
+): Season[] {
+  const bySeason = new Map<
+    number,
+    Array<{ source: SourceId; episode: Episode; explicit: boolean }>
+  >();
+
+  for (const entry of entries) {
+    const ep = entry.episode;
+    if (!ep || !Number.isFinite(ep.number) || ep.number <= 0) continue;
+    if (PROMO_EPISODE_RE.test(ep.title || '')) continue;
+    const seasonNum = Math.max(1, Math.min(50, Math.floor(entry.seasonNumber || 1)));
+    const bucket = bySeason.get(seasonNum) || [];
+    bucket.push({
+      source: entry.source,
+      episode: ep,
+      explicit: hasExplicitEpisodeNumber(ep.title || ''),
+    });
+    bySeason.set(seasonNum, bucket);
+  }
+
+  const seasons: Season[] = [];
+  const sortedSeasonNums = Array.from(bySeason.keys()).sort((a, b) => a - b);
+
+  for (const seasonNum of sortedSeasonNums) {
+    const rawBucket = bySeason.get(seasonNum) || [];
+    const hasAnyExplicit = rawBucket.some((x) => x.explicit);
+    const filtered = hasAnyExplicit ? rawBucket.filter((x) => x.explicit) : rawBucket;
+
+    const bestByEpNum = new Map<number, { source: SourceId; episode: Episode }>();
+    for (const candidate of filtered) {
+      const existing = bestByEpNum.get(candidate.episode.number);
+      if (!existing) {
+        bestByEpNum.set(candidate.episode.number, candidate);
+        continue;
+      }
+      const existingHasUrl = Boolean(existing.episode.externalUrl);
+      const candHasUrl = Boolean(candidate.episode.externalUrl);
+      if (candHasUrl && !existingHasUrl) {
+        bestByEpNum.set(candidate.episode.number, candidate);
+        continue;
+      }
+      if (candHasUrl === existingHasUrl) {
+        const candRank = SEASON_SOURCE_PRIORITY[candidate.source] ?? 99;
+        const existRank = SEASON_SOURCE_PRIORITY[existing.source] ?? 99;
+        if (candRank < existRank) {
+          bestByEpNum.set(candidate.episode.number, {
+            source: candidate.source,
+            episode: {
+              ...candidate.episode,
+              thumbnail: candidate.episode.thumbnail || existing.episode.thumbnail,
+            },
+          });
+        } else if (!existing.episode.thumbnail && candidate.episode.thumbnail) {
+          bestByEpNum.set(candidate.episode.number, {
+            source: existing.source,
+            episode: {
+              ...existing.episode,
+              thumbnail: candidate.episode.thumbnail,
+            },
+          });
+        }
+      }
+    }
+
+    const episodes = Array.from(bestByEpNum.values())
+      .map((x) => ({
+        ...x.episode,
+        id: x.episode.id.startsWith(`s${seasonNum}-`)
+          ? x.episode.id
+          : `s${seasonNum}-ep-${x.episode.number}`,
+      }))
+      .sort((a, b) => a.number - b.number);
+
+    if (episodes.length > 0) {
+      seasons.push({
+        number: seasonNum,
+        label: formatSeasonLabelArabic(seasonNum),
+        episodes,
+      });
+    }
+  }
+
+  return seasons;
+}
+
+/**
+ * Merges incoming multi-season episode lists into an existing series' seasons
+ * without losing existing episodes, reporting exact newly added episode count.
+ */
+export function mergeSeriesSeasons(
+  existingSeasons: Season[],
+  incomingSeasons: Season[]
+): { seasons: Season[]; addedCount: number; updatedSeasons: number } {
+  const seasonMap = new Map<number, { label: string; episodesByNum: Map<number, Episode> }>();
+
+  for (const s of existingSeasons) {
+    const map = new Map<number, Episode>();
+    for (const ep of s.episodes) {
+      if (ep.number > 0) map.set(ep.number, ep);
+    }
+    seasonMap.set(s.number, {
+      label: s.label || formatSeasonLabelArabic(s.number),
+      episodesByNum: map,
+    });
+  }
+
+  let addedCount = 0;
+  const touchedSeasons = new Set<number>();
+
+  for (const s of incomingSeasons) {
+    let bucket = seasonMap.get(s.number);
+    if (!bucket) {
+      bucket = {
+        label: s.label || formatSeasonLabelArabic(s.number),
+        episodesByNum: new Map<number, Episode>(),
+      };
+      seasonMap.set(s.number, bucket);
+    }
+    for (const ep of s.episodes) {
+      if (ep.number <= 0) continue;
+      const existing = bucket.episodesByNum.get(ep.number);
+      if (!existing) {
+        bucket.episodesByNum.set(ep.number, ep);
+        addedCount += 1;
+        touchedSeasons.add(s.number);
+      } else if (!existing.externalUrl && ep.externalUrl) {
+        bucket.episodesByNum.set(ep.number, {
+          ...existing,
+          ...ep,
+          thumbnail: ep.thumbnail || existing.thumbnail,
+        });
+        touchedSeasons.add(s.number);
+      } else if (!existing.thumbnail && ep.thumbnail) {
+        bucket.episodesByNum.set(ep.number, {
+          ...existing,
+          thumbnail: ep.thumbnail,
+        });
+      }
+    }
+  }
+
+  const seasons = Array.from(seasonMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([num, data]) => ({
+      number: num,
+      label: data.label,
+      episodes: Array.from(data.episodesByNum.values()).sort((a, b) => a.number - b.number),
+    }))
+    .filter((s) => s.episodes.length > 0);
+
+  return { seasons, addedCount, updatedSeasons: touchedSeasons.size };
+}
+
+const EXCLUDED_EXTERNAL_DOMAINS = [
+  'youtube.com',
+  'youtu.be',
+  'music.youtube.com',
+  'facebook.com',
+  'instagram.com',
+  'twitter.com',
+  'x.com',
+  'tiktok.com',
+  'wikipedia.org',
+  'imdb.com',
+  'elcinema.com',
+  'netflix.com',
+  'shahid.mbc.net',
+  'watchit.com',
+  'starzplay.com',
+  'osn.com',
+  'justwatch.com',
+  'play.yango.com',
+  'tv.apple.com',
+  'watch.plex.tv',
+  'gawby.com',
+  'shoofaflam.tv',
+  'wattpad.com',
+  'pinterest.com',
+  'linkedin.com',
+  'reddit.com',
+  'apple.com',
+  'google.com',
+  'play.google.com',
+  'apps.apple.com',
+  'dailymotion.com',
+];
+
+const ADULT_OR_SPAM_HOST_RE =
+  /(porn|xxx|sex|xnxx|xvideos|xhamster|erotic|camgirl|escort|hentai|nsfw|onlyfans|adult|tube8|redtube|spank|chaturbate|stripchat)/i;
+
+const AD_OR_TRACKER_URL_RE =
+  /(doubleclick|googlesyndication|googletagmanager|google-analytics|popads|adsterra|exoclick|juicyads|hilltopads|propellerads|onclickads|facebook\.com\/plugins|platform\.twitter|yandex\.ru\/metrika|mc\.yandex|addthis|sharethis|disqus\.com|gravatar\.com)/i;
+
+function isAcceptableExternalDiscoveryHost(host: string): boolean {
+  const cleanHost = host.toLowerCase().replace(/^www\./, '');
+  if (!cleanHost || !cleanHost.includes('.')) return false;
+  if (ADULT_OR_SPAM_HOST_RE.test(cleanHost)) return false;
+  if (EXCLUDED_EXTERNAL_DOMAINS.some((dom) => cleanHost === dom || cleanHost.endsWith(`.${dom}`))) {
+    return false;
+  }
+  return true;
+}
+
+export function extractDailymotionVideoId(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (h !== 'dailymotion.com' && h !== 'dai.ly') return null;
+    const m = u.pathname.match(/(?:\/embed)?\/video\/([a-zA-Z0-9]+)/i);
+    if (m?.[1]) return m[1];
+    if (h === 'dai.ly') {
+      const shortId = u.pathname.replace(/^\/+/, '').split('/')[0];
+      return shortId && /^[a-zA-Z0-9]+$/.test(shortId) ? shortId : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts clean public HTTP(S) candidate URLs from DuckDuckGo HTML search results,
+ * filtering out social networks, wikis, paywalled/aggregator catalogs, adult spam, and tracking URLs.
+ */
+export function parseDuckDuckGoSearchUrls(
+  html: string,
+  maxResults = 14
+): Array<{ title: string; url: string }> {
+  if (!html || typeof html !== 'string') return [];
+  const results: Array<{ title: string; url: string }> = [];
+  const seenHosts = new Set<string>();
+
+  const linkRe = /<a\b([^>]*class=["'][^"']*result__a[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRe.exec(html)) !== null && results.length < maxResults) {
+    const attrs = m[1];
+    const title = cleanExternalTitle(stripHtmlTags(m[2]));
+    const hrefMatch = attrs.match(/\bhref=["']([^"']+)["']/i);
+    if (!hrefMatch) continue;
+
+    let rawTarget = hrefMatch[1].replace(/&amp;/g, '&');
+    try {
+      const ddg = new URL(rawTarget, 'https://html.duckduckgo.com');
+      const uddg = ddg.searchParams.get('uddg');
+      if (uddg) {
+        rawTarget = uddg;
+      }
+      const targetUrl = new URL(rawTarget);
+      if (targetUrl.protocol !== 'https:' && targetUrl.protocol !== 'http:') continue;
+      const host = targetUrl.hostname.toLowerCase().replace(/^www\./, '');
+      if (!isAcceptableExternalDiscoveryHost(host)) continue;
+      if (seenHosts.has(host)) continue;
+      seenHosts.add(host);
+      results.push({ title: title || host, url: targetUrl.toString() });
+    } catch {
+      continue;
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Extracts clean public HTTP(S) candidate URLs from DuckDuckGo Lite search HTML.
+ */
+export function parseDuckDuckGoLiteUrls(
+  html: string,
+  maxResults = 14
+): Array<{ title: string; url: string }> {
+  if (!html || typeof html !== 'string') return [];
+  const results: Array<{ title: string; url: string }> = [];
+  const seenHosts = new Set<string>();
+
+  const linkRe = /<a\b([^>]*class=["'][^"']*result-link[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRe.exec(html)) !== null && results.length < maxResults) {
+    const attrs = m[1];
+    const title = cleanExternalTitle(stripHtmlTags(m[2]));
+    const hrefMatch = attrs.match(/\bhref=["']([^"']+)["']/i);
+    if (!hrefMatch) continue;
+
+    let rawTarget = hrefMatch[1].replace(/&amp;/g, '&');
+    try {
+      const ddg = new URL(rawTarget, 'https://lite.duckduckgo.com');
+      const uddg = ddg.searchParams.get('uddg');
+      if (uddg) {
+        rawTarget = uddg;
+      }
+      const targetUrl = new URL(rawTarget);
+      if (targetUrl.protocol !== 'https:' && targetUrl.protocol !== 'http:') continue;
+      const host = targetUrl.hostname.toLowerCase().replace(/^www\./, '');
+      if (!isAcceptableExternalDiscoveryHost(host)) continue;
+      if (seenHosts.has(host)) continue;
+      seenHosts.add(host);
+      results.push({ title: title || host, url: targetUrl.toString() });
+    } catch {
+      continue;
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Extracts clean public HTTP(S) candidate URLs from Bing HTML search results,
+ * decoding Bing `ck/a` base64url `u=a1...` click redirects cleanly.
+ */
+export function parseBingSearchUrls(
+  html: string,
+  maxResults = 14
+): Array<{ title: string; url: string }> {
+  if (!html || typeof html !== 'string') return [];
+  const results: Array<{ title: string; url: string }> = [];
+  const seenHosts = new Set<string>();
+
+  const linkRe = /<h2[^>]*>\s*<a\b([^>]*href=["'](https?:\/\/[^"']+)["'][^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRe.exec(html)) !== null && results.length < maxResults) {
+    let rawTarget = m[2].replace(/&amp;/g, '&');
+    const title = cleanExternalTitle(stripHtmlTags(m[3]));
+    try {
+      const bingUrl = new URL(rawTarget);
+      const uParam = bingUrl.searchParams.get('u');
+      if (uParam && uParam.startsWith('a1') && uParam.length > 6) {
+        const b64 = uParam.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+        const decoded = atob(b64);
+        const bytes = new Uint8Array(decoded.length);
+        for (let i = 0; i < decoded.length; i++) {
+          bytes[i] = decoded.charCodeAt(i);
+        }
+        rawTarget = new TextDecoder('utf-8').decode(bytes);
+      }
+      const targetUrl = new URL(rawTarget);
+      if (targetUrl.protocol !== 'https:' && targetUrl.protocol !== 'http:') continue;
+      const host = targetUrl.hostname.toLowerCase().replace(/^www\./, '');
+      if (!isAcceptableExternalDiscoveryHost(host)) continue;
+      if (seenHosts.has(host)) continue;
+      seenHosts.add(host);
+      results.push({ title: title || host, url: targetUrl.toString() });
+    } catch {
+      continue;
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Generic HTML video server extractor for external sites:
+ * picks clean <iframe> embed URLs, server button data-* embed links, <video>/<source>, and direct HLS/MP4 URLs.
+ */
+export function extractGenericPlayableServers(
+  html: string,
+  baseUrl: string
+): PlaybackServer[] {
+  if (!html || typeof html !== 'string') return [];
+  const servers: PlaybackServer[] = [];
+  const seenUrls = new Set<string>();
+
+  const pushServer = (rawUrl: string, preferredType?: 'hls' | 'mp4' | 'iframe') => {
+    if (!rawUrl || servers.length >= 12) return;
+    let normalized = rawUrl.trim();
+    if (normalized.startsWith('//')) normalized = `https:${normalized}`;
+    let abs: string;
+    try {
+      const u = new URL(normalized, baseUrl);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return;
+      abs = u.toString();
+    } catch {
+      return;
+    }
+    if (AD_OR_TRACKER_URL_RE.test(abs)) return;
+    if (/\.(?:css|js|png|jpe?g|gif|webp|svg|ico|woff2?|ttf)(?:\?|$)/i.test(abs)) return;
+    if (seenUrls.has(abs)) return;
+    seenUrls.add(abs);
+
+    const detectedType: 'hls' | 'mp4' | 'iframe' =
+      preferredType ||
+      (/\.m3u8(?:\?|$)/i.test(abs)
+        ? 'hls'
+        : /\.mp4(?:\?|$)/i.test(abs)
+          ? 'mp4'
+          : 'iframe');
+
+    const num = servers.length + 1;
+    servers.push({
+      id: `ext-srv-${num}`,
+      label: `سيرفر ${toArabicDigits(num)}`,
+      embedUrl: abs,
+      type: detectedType,
+    });
+  };
+
+  // 1. Direct stream URL inside HTML / scripts (HLS or MP4)
+  const direct = extractDirectStreamUrl(html);
+  if (direct?.url) {
+    pushServer(direct.url, direct.kind);
+  }
+
+  // 2. HTML5 <video> / <source> tags
+  const sourceRe = /<(?:video|source)\b[^>]*\bsrc=["']([^"']+)["']/gi;
+  let m: RegExpExecArray | null;
+  while ((m = sourceRe.exec(html)) !== null) {
+    pushServer(m[1]);
+  }
+
+  // 3. Server tabs with data-src / data-url / data-embed / data-watch attributes
+  const dataAttrRe = /\bdata-(?:embed|src|url|watch|video|link)=["'](https?:\/\/[^"']+|\/\/[^"']+)["']/gi;
+  while ((m = dataAttrRe.exec(html)) !== null) {
+    pushServer(m[1], 'iframe');
+  }
+
+  // 4. All embedded <iframe> players
+  const iframeRe = /<iframe\b[^>]*\b(?:data-src|src)=["']([^"']+)["']/gi;
+  while ((m = iframeRe.exec(html)) !== null) {
+    pushServer(m[1], 'iframe');
+  }
+
+  return servers;
+}
+
+export interface GenericParsedExternalPage {
+  title?: string;
+  posterUrl?: string;
+  description?: string;
+  category: 'series' | 'movie';
+  episodes: Array<{ seasonNumber: number; episode: Episode }>;
+  seasonLinks: string[];
+  watchUrl?: string;
+  hasDirectServers: boolean;
+}
+
+/**
+ * Extracts title, poster, episode links across seasons, season hub links, or direct watch URLs
+ * from any Arabic streaming series or movie webpage.
+ */
+export function extractGenericSeriesOrMovieFromHtml(
+  html: string,
+  pageUrl: string
+): GenericParsedExternalPage {
+  if (!html || typeof html !== 'string') {
+    return { category: 'series', episodes: [], seasonLinks: [], hasDirectServers: false };
+  }
+
+  const h1Raw = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1];
+  const ogTitleRaw =
+    html.match(/<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<meta\b[^>]*content=["']([^"']+)["'][^>]*property=["']og:title["']/i)?.[1];
+  const titleTagRaw = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
+  const rawTitle = cleanExternalTitle(stripHtmlTags(h1Raw || ogTitleRaw || titleTagRaw || ''));
+
+  const ogImg =
+    html.match(/<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<meta\b[^>]*content=["']([^"']+)["'][^>]*property=["']og:image["']/i)?.[1];
+  const twitterImg =
+    html.match(/<meta\b[^>]*name=["']twitter:image["'][^>]*content=["']([^"']+)["']/i)?.[1];
+  const posterImg =
+    html.match(/<img\b[^>]*class=["'][^"']*(?:poster|thumb|cover)[^"']*["'][^>]*\b(?:data-src|src)=["']([^"']+)["']/i)?.[1];
+  const rawPoster = ogImg || twitterImg || posterImg;
+  let posterUrl: string | undefined;
+  if (rawPoster && !/(logo|icon|favicon|avatar)/i.test(rawPoster)) {
+    try {
+      const pu = new URL(rawPoster, pageUrl);
+      if (pu.protocol === 'https:' || pu.protocol === 'http:') {
+        posterUrl = pu.toString();
+      }
+    } catch {
+      posterUrl = undefined;
+    }
+  }
+
+  const descRaw =
+    html.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<meta\b[^>]*property=["']og:description["'][^>]*content=["']([^"']+)["']/i)?.[1];
+  const description = descRaw ? cleanExternalTitle(stripHtmlTags(descRaw)).slice(0, 240) : undefined;
+
+  const episodes: Array<{ seasonNumber: number; episode: Episode }> = [];
+  const seenEpKeys = new Set<string>();
+  const seasonLinks: string[] = [];
+  const seenSeasonUrls = new Set<string>();
+  let watchUrl: string | undefined;
+
+  let pageHost = '';
+  try {
+    pageHost = new URL(pageUrl).hostname.toLowerCase();
+  } catch {
+    pageHost = '';
+  }
+
+  const anchorRe = /<a\b([^>]*href=["']([^"']+)["'][^>]*)>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = anchorRe.exec(html)) !== null && episodes.length < 180) {
+    const attrs = m[1];
+    const rawHref = m[2];
+    const inner = m[3];
+    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) continue;
+
+    let absUrl: string;
+    let parsedHref: URL;
+    try {
+      parsedHref = new URL(rawHref, pageUrl);
+      if (parsedHref.protocol !== 'https:' && parsedHref.protocol !== 'http:') continue;
+      if (pageHost && parsedHref.hostname.toLowerCase() !== pageHost) continue;
+      absUrl = parsedHref.toString();
+    } catch {
+      continue;
+    }
+
+    const titleAttr = attrs.match(/\btitle=["']([^"']+)["']/i)?.[1];
+    const linkText = cleanExternalTitle(stripHtmlTags(titleAttr || inner));
+    if (!linkText || PROMO_EPISODE_RE.test(linkText)) continue;
+
+    // Explicit watch CTA button (e.g. "مشاهدة الآن", "سيرفرات المشاهدة", "?do=watch")
+    if (
+      !watchUrl &&
+      (/مشاهدة(?:\s+الفيلم|\s+الحلقة|\s+مباشرة|\s+الآن)?/i.test(linkText) ||
+        /[?&]do=watch\b|\/watch\b|play\.php\?/i.test(parsedHref.pathname + parsedHref.search))
+    ) {
+      watchUrl = absUrl;
+    }
+
+    const hasEpWord =
+      /(?:الحلقه|الحلقة|حلقه|حلقة|ep(?:isode)?)/i.test(linkText) ||
+      /(?:\/episode\/|watch\.php\?vid=|video\.php\?vid=|[-/]ep[-/]?\d+)/i.test(absUrl);
+
+    if (hasEpWord) {
+      const epNumFromUrl = absUrl.match(/(?:episode|حلقة|الحلقة|ep)[-_/%20]*(\d{1,4})/i)?.[1];
+      const epNum = extractEpisodeNumberFromTitle(linkText, Number(epNumFromUrl || 0));
+      if (epNum <= 0 || epNum > 1500) continue;
+
+      const seasonNumber = extractSeasonNumberFromTitle(
+        `${rawTitle} ${linkText}`
+      );
+      const dedupeKey = `${seasonNumber}:${epNum}`;
+      if (seenEpKeys.has(dedupeKey)) continue;
+      seenEpKeys.add(dedupeKey);
+
+      episodes.push({
+        seasonNumber,
+        episode: buildEpisodeObject({
+          id: `ext-s${seasonNumber}-ep-${epNum}`,
+          number: epNum,
+          title: linkText.length >= 3 ? linkText : `${rawTitle || 'مسلسل'} الحلقة ${toArabicDigits(epNum)}`,
+          thumbnail: posterUrl,
+          externalUrl: absUrl,
+        }),
+      });
+      continue;
+    }
+
+    // Collect season navigation links (الموسم الثاني / الجزء الثالث)
+    if (
+      /(?:الموسم|الجزء|season)\s*(?:الاول|الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+)/i.test(
+        linkText
+      ) &&
+      absUrl !== pageUrl &&
+      !seenSeasonUrls.has(absUrl) &&
+      seasonLinks.length < 6
+    ) {
+      seenSeasonUrls.add(absUrl);
+      seasonLinks.push(absUrl);
+    }
+  }
+
+  const directServers = extractGenericPlayableServers(html, pageUrl);
+  const hasDirectServers = directServers.length > 0;
+  const isMovie =
+    episodes.length === 0 &&
+    (/فيلم|movie|film/i.test(rawTitle) || (!/مسلسل|حلقة/.test(rawTitle) && (hasDirectServers || Boolean(watchUrl))));
+
+  if (episodes.length === 0 && (hasDirectServers || watchUrl)) {
+    episodes.push({
+      seasonNumber: 1,
+      episode: buildEpisodeObject({
+        id: isMovie ? 'ext-movie-main' : 'ext-ep-1',
+        number: 1,
+        title: rawTitle || (isMovie ? 'مشاهدة الفيلم كامل' : 'الحلقة ١'),
+        durationSec: isMovie ? 6300 : 2520,
+        durationLabel: isMovie ? '١ س ٤٥ د' : '٤٢ د',
+        thumbnail: posterUrl,
+        externalUrl: watchUrl || pageUrl,
+      }),
+    });
+  }
+
+  return {
+    title: rawTitle || undefined,
+    posterUrl,
+    description,
+    category: isMovie ? 'movie' : 'series',
+    episodes,
+    seasonLinks,
+    watchUrl,
+    hasDirectServers,
+  };
+}
+
+
 
 

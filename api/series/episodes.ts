@@ -11,7 +11,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (applyApiCorsHeaders(req, res)) return;
 
   const rawUrl = readQueryParam(req, 'url');
+  const rawTitle = readQueryParam(req, 'title');
   const altUrls = readQueryParams(req, 'alt');
-  const result = await getSeriesEpisodesPayload(rawUrl, altUrls);
+  const result = await getSeriesEpisodesPayload(rawUrl, altUrls, rawTitle);
   sendJson(res, result.status, result.body);
 }

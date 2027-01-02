@@ -306,6 +306,159 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCustomSourceId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 48 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCustomSourceDomain(data) {
+      return data.keys().hasAll([
+          'id',
+          'label',
+          'host',
+          'templateType',
+          'enabled',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'label',
+          'host',
+          'templateType',
+          'enabled',
+          'notes',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidCustomSourceId(data.id)
+        && data.label is string
+        && data.label.size() >= 2
+        && data.label.size() <= 80
+        && data.host is string
+        && data.host.size() >= 4
+        && data.host.size() <= 253
+        && data.host.matches('^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,24}$')
+        && data.templateType in ['auto', 'larozaa', 'krmze', 'krmzi']
+        && data.enabled is bool
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 240))
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportedSeriesId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSeasonKey(id) {
+      return id is string && id.size() >= 2 && id.size() <= 8 && id.matches('^s[0-9]{1,2}$');
+    }
+
+    function isValidImportedSeries(data) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'normalizedKey',
+          'category',
+          'genre',
+          'year',
+          'source',
+          'seasonsCount',
+          'episodesCount',
+          'latestEpisodeNumber',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'normalizedKey',
+          'category',
+          'genre',
+          'year',
+          'posterUrl',
+          'description',
+          'source',
+          'externalUrl',
+          'seasonsCount',
+          'episodesCount',
+          'latestEpisodeNumber',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidImportedSeriesId(data.id)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.normalizedKey is string
+        && data.normalizedKey.size() >= 1
+        && data.normalizedKey.size() <= 160
+        && data.category in ['series', 'movie']
+        && data.genre is string
+        && data.genre.size() >= 1
+        && data.genre.size() <= 60
+        && data.year is int
+        && data.year >= 1950
+        && data.year <= 2035
+        && (!('posterUrl' in data) || (data.posterUrl is string && data.posterUrl.size() <= 600))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 800))
+        && data.source in ['krmze', 'krmzi', 'lazora', 'larozaa']
+        && (!('externalUrl' in data) || (data.externalUrl is string && data.externalUrl.size() <= 600))
+        && data.seasonsCount is int
+        && data.seasonsCount >= 1
+        && data.seasonsCount <= 50
+        && data.episodesCount is int
+        && data.episodesCount >= 0
+        && data.episodesCount <= 2500
+        && data.latestEpisodeNumber is int
+        && data.latestEpisodeNumber >= 0
+        && data.latestEpisodeNumber <= 5000
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportedSeason(data) {
+      return data.keys().hasAll([
+          'seriesId',
+          'seasonNumber',
+          'label',
+          'episodesCount',
+          'episodes',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'seriesId',
+          'seasonNumber',
+          'label',
+          'episodesCount',
+          'episodes',
+          'updatedAt'
+        ])
+        && isValidImportedSeriesId(data.seriesId)
+        && data.seasonNumber is int
+        && data.seasonNumber >= 1
+        && data.seasonNumber <= 50
+        && data.label is string
+        && data.label.size() >= 1
+        && data.label.size() <= 60
+        && data.episodesCount is int
+        && data.episodesCount >= 0
+        && data.episodesCount <= 500
+        && data.episodes is list
+        && data.episodes.size() <= 500
+        && data.episodesCount == data.episodes.size()
+        && data.updatedAt is timestamp;
+    }
+
     // Read-only admin roster managed outside client SDKs
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
@@ -421,6 +574,116 @@ service cloud.firestore {
       allow delete: if isVerifiedAccount()
         && isAdmin()
         && isValidSourceConfigId(sourceId);
+    }
+
+    // Additional custom source domains added by verified admins
+    match /customSources/{sourceId} {
+      allow get: if isValidCustomSourceId(sourceId) && (resource.data.enabled == true || isAdmin());
+      allow list: if resource.data.enabled == true || isAdmin();
+
+      allow create: if isVerifiedAccount()
+        && isAdmin()
+        && isValidCustomSourceId(sourceId)
+        && isValidCustomSourceDomain(incoming())
+        && incoming().id == sourceId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedAccount()
+        && isAdmin()
+        && isValidCustomSourceId(sourceId)
+        && isValidCustomSourceDomain(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'label',
+          'host',
+          'templateType',
+          'enabled',
+          'notes',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedAccount()
+        && isAdmin()
+        && isValidCustomSourceId(sourceId);
+    }
+
+    // Full multi-season series imported/merged by verified admins; publicly readable catalog
+    match /importedSeries/{seriesId} {
+      allow get: if isValidImportedSeriesId(seriesId);
+      allow list: if resource.data.episodesCount >= 0 || isAdmin();
+
+      allow create: if isVerifiedAccount()
+        && isAdmin()
+        && isValidImportedSeriesId(seriesId)
+        && isValidImportedSeries(incoming())
+        && incoming().id == seriesId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedAccount()
+        && isAdmin()
+        && isValidImportedSeriesId(seriesId)
+        && isValidImportedSeries(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'genre',
+          'year',
+          'posterUrl',
+          'description',
+          'source',
+          'externalUrl',
+          'seasonsCount',
+          'episodesCount',
+          'latestEpisodeNumber',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedAccount()
+        && isAdmin()
+        && isValidImportedSeriesId(seriesId);
+
+      match /seasons/{seasonKey} {
+        allow get: if isValidImportedSeriesId(seriesId) && isValidSeasonKey(seasonKey);
+        allow list: if isValidImportedSeriesId(seriesId) && (resource.data.seasonNumber >= 1 || isAdmin());
+
+        allow create: if isVerifiedAccount()
+          && isAdmin()
+          && isValidImportedSeriesId(seriesId)
+          && isValidSeasonKey(seasonKey)
+          && isValidImportedSeason(incoming())
+          && incoming().seriesId == seriesId
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedAccount()
+          && isAdmin()
+          && isValidImportedSeriesId(seriesId)
+          && isValidSeasonKey(seasonKey)
+          && isValidImportedSeason(incoming())
+          && incoming().seriesId == existing().seriesId
+          && incoming().seasonNumber == existing().seasonNumber
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label',
+            'episodesCount',
+            'episodes',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerifiedAccount()
+          && isAdmin()
+          && isValidImportedSeriesId(seriesId)
+          && isValidSeasonKey(seasonKey);
+      }
     }
 
     match /users/{userId} {

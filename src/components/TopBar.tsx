@@ -8,6 +8,7 @@ import {
   Clapperboard,
   Film,
   Flame,
+  Globe,
   Megaphone,
   Search,
   Star,
@@ -377,13 +378,6 @@ export function TopBar({
             <span className="hidden sm:inline text-sm font-semibold max-w-[96px] truncate">
               {userName}
             </span>
-            {authUser && (
-              <span
-                className="hidden sm:inline-block w-2 h-2 rounded-full bg-emerald-500 shrink-0"
-                title="الحساب متصل"
-                aria-hidden="true"
-              />
-            )}
           </button>
         </div>
       </div>
@@ -466,13 +460,19 @@ export function TopBar({
                 <div className="flex flex-col gap-2 max-w-3xl">
                   <div className="flex items-center justify-between text-xs font-semibold text-muted px-1">
                     <span>نتائج فورية مطابقة</span>
-                    <button
-                      type="button"
-                      onClick={onSearchSubmit}
-                      className="tv-focus accent-text font-bold hover:underline cursor-pointer"
-                    >
-                      عرض كل النتائج
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleSearch();
+                          onSearchSubmit();
+                        }}
+                        className="tv-focus inline-flex items-center gap-1 accent-text font-bold hover:underline cursor-pointer"
+                      >
+                        <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>بحث في كل المواقع</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                     {quickResults.map((hit) => (
@@ -517,9 +517,22 @@ export function TopBar({
                   </div>
                 </div>
               ) : (
-                <p className="text-xs text-muted px-1">
-                  لا توجد نتائج سريعة لـ «{searchQuery}» — جرّب كلمة أقصر أو تصفح الأقسام.
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-3 max-w-2xl px-1">
+                  <p className="text-xs text-muted">
+                    غير متوفر في الواجهة؟ ابحث عنه في المصادر والمواقع الخارجية مباشرة:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleSearch();
+                      onSearchSubmit();
+                    }}
+                    className="tv-focus inline-flex items-center gap-1.5 px-4 py-2 rounded-full accent-bg text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>البحث عن «{searchQuery}» في كل المواقع</span>
+                  </button>
+                </div>
               )
             ) : (
               <div className="flex flex-wrap items-center gap-2 text-xs">

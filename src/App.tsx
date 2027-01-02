@@ -13,7 +13,11 @@ import { AdminDashboardView } from './components/AdminDashboardView';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { OfflineIndicator } from './components/PWAInstallControls';
 import { INITIAL_WATCH_PROGRESS, MOCK_CATALOG } from './data/mockCatalog';
-import { loadCatalog } from './services/catalogService';
+import {
+  loadCatalog,
+  scrapedResultToMediaItem,
+  type FullScrapedSeriesClient,
+} from './services/catalogService';
 import {
   checkUserIsAdmin,
   fetchActiveAnnouncements,
@@ -45,6 +49,8 @@ import {
 import {
   computeFavoriteUpdates,
   getLatestEpisodeNumber,
+  makeSeriesLookupKey,
+  mergeSeriesSeasons,
   toArabicDigits,
 } from './utils/catalogLogic';
 import { getWrappedChannelIndex } from './utils/tvPlatform';
@@ -469,6 +475,7 @@ export default function App() {
                 label: entry.seasons[0]?.label ?? 'الموسم الأول',
                 episodes: payload.episodes,
               },
+              ...entry.seasons.slice(1),
             ],
           };
         })
@@ -530,6 +537,48 @@ export default function App() {
       handlePlayEpisode(item, season.number, ep);
     },
     [handleOpenDetail, handlePlayEpisode]
+  );
+
+  const handleOpenExternalSearchResult = useCallback(
+    (scraped: FullScrapedSeriesClient, autoPlay = false) => {
+      const converted = scrapedResultToMediaItem(scraped);
+      const targetKey = makeSeriesLookupKey(scraped.title);
+      const existing = catalog.find(
+        (item) =>
+          item.category === converted.category &&
+          (item.id === converted.id ||
+            (targetKey.length >= 2 && makeSeriesLookupKey(item.title) === targetKey))
+      );
+
+      let targetItem: MediaItem;
+      if (existing) {
+        const merged = mergeSeriesSeasons(existing.seasons, converted.seasons);
+        const latest = merged.seasons.reduce(
+          (m, s) => Math.max(m, s.episodes.reduce((em, e) => Math.max(em, e.number), 0)),
+          existing.latestEpisodeNumber ?? 0
+        );
+        targetItem = {
+          ...existing,
+          posterUrl: existing.posterUrl || converted.posterUrl,
+          backdropUrl: existing.backdropUrl || converted.backdropUrl,
+          externalUrl: existing.externalUrl || converted.externalUrl,
+          seasons: merged.seasons,
+          latestEpisodeNumber: latest,
+        };
+        setCatalog((prev) => prev.map((it) => (it.id === existing.id ? targetItem : it)));
+      } else {
+        targetItem = converted;
+        setCatalog((prev) => [converted, ...prev.filter((it) => it.id !== converted.id)]);
+      }
+
+      if (autoPlay) {
+        handlePlayItemDirect(targetItem);
+      } else {
+        markItemSeen(targetItem.id);
+        navigate({ type: 'detail', itemId: targetItem.id });
+      }
+    },
+    [catalog, handlePlayItemDirect, markItemSeen, navigate]
   );
 
   const liveChannels = useMemo(
@@ -800,6 +849,34 @@ export default function App() {
           catalog={catalog}
           isSyncing={isSyncing}
           onSyncSources={() => void syncSources(true)}
+          onSeriesImported={(record) => {
+            setCatalog((prev) => {
+              const targetKey = makeSeriesLookupKey(record.title);
+              const idx = prev.findIndex(
+                (item) =>
+                  item.category === 'series' &&
+                  makeSeriesLookupKey(item.title) === targetKey
+              );
+              if (idx >= 0) {
+                const existing = prev[idx];
+                const merged = mergeSeriesSeasons(existing.seasons, record.seasons);
+                const latest = merged.seasons.reduce(
+                  (m, s) => Math.max(m, s.episodes.reduce((em, e) => Math.max(em, e.number), 0)),
+                  existing.latestEpisodeNumber ?? 0
+                );
+                const next = [...prev];
+                next[idx] = {
+                  ...existing,
+                  posterUrl: existing.posterUrl || record.posterUrl,
+                  backdropUrl: existing.backdropUrl || record.posterUrl,
+                  seasons: merged.seasons,
+                  latestEpisodeNumber: latest,
+                };
+                return next;
+              }
+              return [record, ...prev];
+            });
+          }}
           onPreviewUpdate={(rel) => setPreviewRelease(rel)}
           onOpenSection={(section) => handleNavigateSection(section)}
           onExitToApp={handleNavigateHome}
@@ -887,6 +964,11 @@ export default function App() {
               onOpenDetail={handleOpenDetail}
               onPlayItem={handlePlayItemDirect}
               onOpenSection={handleNavigateSection}
+              onGlobalSearch={(q) => {
+                setSearchQuery(q);
+                setSearchOpen(false);
+                navigate({ type: 'section', section: 'search' });
+              }}
             />
           )}
 
@@ -900,6 +982,8 @@ export default function App() {
               initialGenre={screen.initialGenre}
               onOpenDetail={(id) => handleOpenDetail(id)}
               onPlayItem={(item) => handlePlayItemDirect(item)}
+              onSearchQueryUpdate={(q) => setSearchQuery(q)}
+              onOpenExternalItem={handleOpenExternalSearchResult}
               onClearSearch={() => {
                 setSearchQuery('');
                 setSearchOpen(false);

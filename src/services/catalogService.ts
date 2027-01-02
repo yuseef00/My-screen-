@@ -1,7 +1,19 @@
 import { MOCK_CATALOG } from '../data/mockCatalog';
-import { fetchEnabledSourceMirrors, normalizeClientMirrorHost } from './adminService';
+import {
+  fetchEnabledCustomSources,
+  fetchEnabledSourceMirrors,
+  fetchImportedSeriesCatalog,
+  normalizeClientMirrorHost,
+  type CustomSourceDomainRecord,
+  type CustomSourceTemplateType,
+} from './adminService';
 import { resolveApiUrl } from '../utils/apiConfig';
-import { deduplicateCatalogSeries, toArabicDigits } from '../utils/catalogLogic';
+import {
+  deduplicateCatalogSeries,
+  makeSeriesLookupKey,
+  mergeSeriesSeasons,
+  toArabicDigits,
+} from '../utils/catalogLogic';
 import {
   buildLiveChannelsCatalog,
   type IptvChannelRaw,
@@ -13,6 +25,7 @@ import type {
   DataSourceMode,
   MediaItem,
   PlayerResolveResponse,
+  Season,
   SeriesEpisodesResponse,
   SourceFetchResult,
   SourceId,
@@ -188,6 +201,198 @@ export async function fetchLiveChannels(): Promise<MediaItem[]> {
   return fetchDirectLiveDataset();
 }
 
+export async function probeCustomSourceHost(
+  host: string,
+  templateType: CustomSourceTemplateType = 'auto',
+  persist = false
+): Promise<{
+  ok: boolean;
+  host: string;
+  detectedTemplate: CustomSourceTemplateType;
+  itemCount: number;
+  items: MediaItem[];
+  message: string;
+}> {
+  const validHost = normalizeClientMirrorHost(host);
+  if (!validHost) {
+    return {
+      ok: false,
+      host: '',
+      detectedTemplate: templateType,
+      itemCount: 0,
+      items: [],
+      message: 'صيغة النطاق غير صالحة.',
+    };
+  }
+  try {
+    const params = new URLSearchParams({ host: validHost, template: templateType });
+    if (persist) params.set('persist', '1');
+    const res = await fetch(resolveApiUrl(`/api/sources/custom-fetch?${params.toString()}`), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        host: validHost,
+        detectedTemplate: templateType,
+        itemCount: 0,
+        items: [],
+        message: 'تعذّر فحص هذا النطاق حالياً.',
+      };
+    }
+    const data = (await res.json()) as Partial<{
+      ok: boolean;
+      host: string;
+      detectedTemplate: CustomSourceTemplateType;
+      itemCount: number;
+      items: MediaItem[];
+      message: string;
+    }>;
+    const items = Array.isArray(data.items) ? data.items : [];
+    return {
+      ok: Boolean(data.ok && items.length > 0),
+      host: data.host || validHost,
+      detectedTemplate: data.detectedTemplate || templateType,
+      itemCount: items.length,
+      items,
+      message: data.message || (items.length > 0 ? 'تم السحب بنجاح.' : 'لم يُعثر على أعمال.'),
+    };
+  } catch {
+    return {
+      ok: false,
+      host: validHost,
+      detectedTemplate: templateType,
+      itemCount: 0,
+      items: [],
+      message: 'تعذّر الاتصال بالنطاق حالياً.',
+    };
+  }
+}
+
+export interface FullScrapedSeriesClient {
+  key: string;
+  title: string;
+  category: 'series' | 'movie';
+  genre: string;
+  year: number;
+  posterUrl?: string;
+  description: string;
+  source: SourceId;
+  matchedSources: SourceId[];
+  externalUrl?: string;
+  isExternalDiscovery?: boolean;
+  externalDomain?: string;
+  seasonsCount: number;
+  episodesCount: number;
+  latestEpisodeNumber: number;
+  seasons: Season[];
+}
+
+export function scrapedResultToMediaItem(scraped: FullScrapedSeriesClient): MediaItem {
+  const safeIdBase = scraped.key.replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '-').slice(0, 64);
+  return {
+    id: `ext-search-${safeIdBase || Date.now()}`,
+    title: scraped.title,
+    category: scraped.category === 'movie' ? 'movie' : 'series',
+    genre: scraped.genre || (scraped.category === 'movie' ? 'أفلام' : 'دراما عربية'),
+    year: scraped.year || new Date().getFullYear(),
+    rating: 8.6,
+    viewsScore: 92,
+    quality: 'فائقة الدقة',
+    durationLabel: scraped.category === 'movie' ? '١ س ٤٥ د' : '٤٢ د',
+    durationSec: scraped.category === 'movie' ? 6300 : 2520,
+    description: scraped.description,
+    posterUrl: scraped.posterUrl,
+    backdropUrl: scraped.posterUrl,
+    posterTheme: {
+      from: '#0B1B2B',
+      via: '#16324A',
+      to: '#081018',
+      accent: '#06B6D4',
+      motif: scraped.category === 'movie' ? 'cinema' : 'city',
+    },
+    isTrending: false,
+    isFeatured: false,
+    latestEpisodeNumber: scraped.latestEpisodeNumber,
+    hasNewEpisode: scraped.category === 'series',
+    source: scraped.source,
+    externalUrl: scraped.externalUrl,
+    seasons: scraped.seasons,
+    cast: [],
+  };
+}
+
+export async function searchFullSeriesFromSources(
+  query: string,
+  forceExternalWeb = false
+): Promise<{
+  ok: boolean;
+  query: string;
+  results: FullScrapedSeriesClient[];
+  searchedSources: string[];
+  message: string;
+}> {
+  const clean = query.trim();
+  if (clean.length < 2) {
+    return {
+      ok: false,
+      query: clean,
+      results: [],
+      searchedSources: [],
+      message: 'يرجى كتابة اسم مسلسل أو فيلم من حرفين على الأقل.',
+    };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 35000);
+    const params = new URLSearchParams({ q: clean });
+    if (forceExternalWeb) params.set('external', '1');
+    const res = await fetch(
+      resolveApiUrl(`/api/series/search-scrape?${params.toString()}`),
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      }
+    );
+    window.clearTimeout(timer);
+    if (!res.ok) {
+      return {
+        ok: false,
+        query: clean,
+        results: [],
+        searchedSources: [],
+        message: 'تعذّر البحث في المصادر حالياً. حاول مجدداً.',
+      };
+    }
+    const data = (await res.json()) as Partial<{
+      ok: boolean;
+      query: string;
+      results: FullScrapedSeriesClient[];
+      searchedSources: string[];
+      message: string;
+    }>;
+    const results = Array.isArray(data.results) ? data.results : [];
+    return {
+      ok: Boolean(data.ok && results.length > 0),
+      query: data.query || clean,
+      results,
+      searchedSources: Array.isArray(data.searchedSources) ? data.searchedSources : [],
+      message: data.message || (results.length > 0 ? 'تم العثور على النتائج.' : 'لا توجد نتائج مطابقة.'),
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      query: clean,
+      results: [],
+      searchedSources: [],
+      message: isAbort ? 'استغرق البحث وقتاً أطول من المتوقع. جرّب كتابة الاسم بشكل أدق.' : 'تعذّر الاتصال بخدمة البحث حالياً.',
+    };
+  }
+}
+
 export async function loadCatalog(
   _mode: DataSourceMode,
   activeSources: Record<SourceId, boolean>
@@ -197,20 +402,32 @@ export async function loadCatalog(
 }> {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
   const allSourceIds: SourceId[] = ['krmze', 'krmzi', 'lazora', 'larozaa'];
-  const remoteMirrors = isOnline ? await fetchEnabledSourceMirrors() : {};
+  const [remoteMirrors, customSources, importedSeries] = isOnline
+    ? await Promise.all([
+        fetchEnabledSourceMirrors(),
+        fetchEnabledCustomSources(),
+        fetchImportedSeriesCatalog(),
+      ])
+    : [{}, [] as CustomSourceDomainRecord[], []];
   const enabledSources = allSourceIds.filter((s) => activeSources[s] !== false);
   const targetSources: SourceId[] = enabledSources.length > 0 ? enabledSources : allSourceIds;
 
-  const [results, liveChannels] = await Promise.all([
+  const [results, customResults, liveChannels] = await Promise.all([
     Promise.all(
       targetSources.map((source) =>
         fetchFromSource(source, remoteMirrors[source]?.mirrorHost)
       )
     ),
+    Promise.all(
+      customSources.slice(0, 8).map((cs) => probeCustomSourceHost(cs.host, cs.templateType, false))
+    ),
     fetchLiveChannels(),
   ]);
 
-  const vodItems = results.filter((r) => !r.usedFallback).flatMap((r) => r.items);
+  const vodItems = [
+    ...results.filter((r) => !r.usedFallback).flatMap((r) => r.items),
+    ...customResults.filter((r) => r.ok).flatMap((r) => r.items),
+  ];
   const sportsItems = MOCK_CATALOG.filter((i) => i.category === 'sports');
   const effectiveLive =
     liveChannels.length > 0
@@ -219,7 +436,7 @@ export async function loadCatalog(
         ? MOCK_CATALOG.filter((i) => i.category === 'live')
         : [];
 
-  if (vodItems.length > 0 || liveChannels.length > 0) {
+  if (vodItems.length > 0 || importedSeries.length > 0 || liveChannels.length > 0) {
     const baseVod =
       vodItems.length > 0
         ? vodItems
@@ -227,7 +444,40 @@ export async function loadCatalog(
           ? MOCK_CATALOG.filter((i) => i.category === 'series' || i.category === 'movie')
           : [];
     const mergedVod = deduplicateCatalogSeries([...baseVod, ...sportsItems]);
-    return { items: [...mergedVod, ...effectiveLive], sourceResults: results };
+
+    // Merge admin-imported multi-season series into matching catalog items or append them cleanly
+    const byKey = new Map<string, number>();
+    mergedVod.forEach((item, idx) => {
+      if (item.category === 'series') {
+        const k = makeSeriesLookupKey(item.title);
+        if (k && !byKey.has(k)) byKey.set(k, idx);
+      }
+    });
+
+    const addedImported: MediaItem[] = [];
+    for (const imp of importedSeries) {
+      const k = imp.normalizedKey || makeSeriesLookupKey(imp.title);
+      const matchIdx = k ? byKey.get(k) : undefined;
+      if (matchIdx !== undefined) {
+        const existing = mergedVod[matchIdx];
+        const combined = mergeSeriesSeasons(existing.seasons, imp.seasons);
+        const latest = combined.seasons.reduce(
+          (m, s) => Math.max(m, s.episodes.reduce((em, e) => Math.max(em, e.number), 0)),
+          existing.latestEpisodeNumber ?? 0
+        );
+        mergedVod[matchIdx] = {
+          ...existing,
+          posterUrl: existing.posterUrl || imp.posterUrl,
+          backdropUrl: existing.backdropUrl || imp.posterUrl,
+          seasons: combined.seasons,
+          latestEpisodeNumber: latest,
+        };
+      } else {
+        addedImported.push(imp);
+      }
+    }
+
+    return { items: [...addedImported, ...mergedVod, ...effectiveLive], sourceResults: results };
   }
 
   // If offline and no items fetched, return empty array so UI can show authentic offline state without fake placeholders
@@ -240,10 +490,14 @@ export async function loadCatalog(
 
 export async function fetchSeriesEpisodes(
   externalUrl: string,
-  alternateUrls?: string[]
+  alternateUrls?: string[],
+  seriesTitle?: string
 ): Promise<SeriesEpisodesResponse> {
   try {
     const params = new URLSearchParams({ url: externalUrl });
+    if (seriesTitle && seriesTitle.trim()) {
+      params.set('title', seriesTitle.trim());
+    }
     for (const alt of alternateUrls || []) {
       if (alt && alt !== externalUrl) {
         params.append('alt', alt);

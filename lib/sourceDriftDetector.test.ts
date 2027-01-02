@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildSourceHealthSummary,
   computeHtmlFingerprint,
+  detectIncompleteSeries,
   detectSourceDrift,
   validateMirrorHostname,
 } from './sourceDriftDetector.js';
@@ -11,6 +12,8 @@ import {
   resolveActiveHostForSource,
   resolveAdapterByHostname,
 } from './adapters/index.js';
+import { computeServerPriorityScore } from './catalogBackend.js';
+import type { MediaItem } from '../src/types/media';
 
 test('validateMirrorHostname accepts clean hostnames and bare origins only', () => {
   assert.equal(validateMirrorHostname('lazora2.beauty'), 'lazora2.beauty');
@@ -226,4 +229,115 @@ test('source adapter registry exposes all 4 modular adapters and resolves mirror
     'lazora'
   );
   assert.equal(resolveAdapterByHostname('unknown.example'), null);
+});
+
+test('detectIncompleteSeries flags series with few episodes or gaps against latestEpisodeNumber', () => {
+  const makeItem = (overrides: Partial<MediaItem>): MediaItem => ({
+    id: 'id-1',
+    title: 'مسلسل تجريبي',
+    category: 'series',
+    genre: 'دراما',
+    year: 2025,
+    rating: 8,
+    viewsScore: 80,
+    quality: 'عالية الدقة',
+    durationLabel: '٤٥ د',
+    durationSec: 2700,
+    description: '',
+    posterTheme: { from: '#111', via: '#222', to: '#333', accent: '#4CD7F6', motif: 'cinema' },
+    source: 'krmze',
+    externalUrl: 'https://krmze.org/series/1',
+    seasons: [{ number: 1, label: 'الموسم ١', episodes: [] }],
+    cast: [],
+    ...overrides,
+  });
+
+  const makeEp = (n: number) => ({
+    id: `ep-${n}`,
+    number: n,
+    title: `الحلقة ${n}`,
+    description: '',
+    durationSec: 2700,
+    durationLabel: '٤٥ د',
+    subtitles: [],
+  });
+
+  const items: MediaItem[] = [
+    makeItem({
+      id: 'few-eps',
+      title: 'مسلسل حلقة واحدة',
+      externalUrl: 'https://krmze.org/series/few',
+      seasons: [{ number: 1, label: 'الموسم ١', episodes: [makeEp(1)] }],
+    }),
+    makeItem({
+      id: 'gap-eps',
+      title: 'مسلسل حلقات ناقصة',
+      externalUrl: 'https://krmzi.org/series/gap',
+      source: 'krmzi',
+      latestEpisodeNumber: 12,
+      seasons: [{ number: 1, label: 'الموسم ١', episodes: [makeEp(1), makeEp(2), makeEp(3)] }],
+    }),
+    makeItem({
+      id: 'complete',
+      title: 'مسلسل مكتمل',
+      externalUrl: 'https://krmze.org/series/full',
+      latestEpisodeNumber: 5,
+      seasons: [
+        { number: 1, label: 'الموسم ١', episodes: [makeEp(1), makeEp(2), makeEp(3), makeEp(4), makeEp(5)] },
+      ],
+    }),
+    makeItem({
+      id: 'movie',
+      title: 'فيلم',
+      category: 'movie',
+      externalUrl: 'https://lazora1.beauty/movie/1',
+      seasons: [{ number: 1, label: 'الفيلم', episodes: [makeEp(1)] }],
+    }),
+  ];
+
+  const detected = detectIncompleteSeries(items, 3);
+  assert.equal(detected.length, 2);
+  assert.equal(detected[0].id, 'gap-eps');
+  assert.equal(detected[0].loadedEpisodes, 3);
+  assert.equal(detected[0].expectedEpisodes, 12);
+  assert.equal(detected[1].id, 'few-eps');
+
+  const summary = buildSourceHealthSummary([], 1000, {
+    autoAdoptedMirrors: { lazora: 'lazora2.beauty' },
+    incompleteSeries: detected,
+  });
+  assert.deepEqual(summary.autoAdoptedMirrors, { lazora: 'lazora2.beauty' });
+  assert.equal(summary.incompleteSeries?.length, 2);
+});
+
+test('computeServerPriorityScore prefers multi-quality HLS, then HLS, then MP4, then faster latency', () => {
+  const hlsMultiFast = computeServerPriorityScore({
+    type: 'hls',
+    hasMultiQuality: true,
+    latencyMs: 200,
+    verified: true,
+  });
+  const hlsMultiSlow = computeServerPriorityScore({
+    type: 'hls',
+    hasMultiQuality: true,
+    latencyMs: 1800,
+    verified: true,
+  });
+  const hlsSingleFast = computeServerPriorityScore({
+    type: 'hls',
+    hasMultiQuality: false,
+    latencyMs: 150,
+    verified: true,
+  });
+  const mp4Fast = computeServerPriorityScore({
+    type: 'mp4',
+    latencyMs: 100,
+    verified: true,
+  });
+  const iframe = computeServerPriorityScore({ type: 'iframe' });
+
+  assert.ok(hlsMultiFast > hlsMultiSlow);
+  assert.ok(hlsMultiSlow > hlsSingleFast);
+  assert.ok(hlsSingleFast > mp4Fast);
+  assert.ok(mp4Fast > iframe);
 });
